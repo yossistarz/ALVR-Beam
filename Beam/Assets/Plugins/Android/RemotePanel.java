@@ -41,7 +41,7 @@ final class RemotePanel extends LinearLayout {
     private String tracking, detail = "", page, returnPage;
     private boolean hands, muted;
     private int mode, height, overlay, warp, pending = -1;
-    private TextView deviceLabel, trackingLabel, detailLabel, sound;
+    private TextView deviceLabel, trackingLabel, detailLabel, sound, resumeButton, gear;
     private PhoneKeyboard keyboard;
     private RemotePad pad;
 
@@ -180,6 +180,10 @@ final class RemotePanel extends LinearLayout {
     }
 
     void inputChanged() {
+        if (page.equals("remote") && mode < 2 && resumeButton != null) {
+            updateResume();
+            return;
+        }
         if (pc.connected() && page.equals("pair")) {
             page = returnPage;
             if (pending >= 0) mode = pending;
@@ -199,7 +203,7 @@ final class RemotePanel extends LinearLayout {
         dismissKeyboard();
         if (pad != null) pad.cancel();
         pad = null;
-        deviceLabel = trackingLabel = detailLabel = sound = null;
+        deviceLabel = trackingLabel = detailLabel = sound = resumeButton = gear = null;
         removeAllViews();
         switch (page) {
             case "remote": remote(); break;
@@ -307,13 +311,16 @@ final class RemotePanel extends LinearLayout {
         returnPage = page;
         pending = next;
         page = "pair";
-        if (!pc.busy() && !pc.connected() && !pc.paired() && !pc.needsReset()) pc.toggle();
+        if (!pc.busy() && !pc.connected() && !pc.needsReset()) {
+            if (!pc.paired()) pc.toggle();
+            else if (next >= 2) pc.resumeNow();
+        }
         drawPage();
     }
 
     private void pairPage() {
         boolean on = pc.connected();
-        title(on ? "Keyboard & mouse" : "Pair PC input");
+        title(on ? "Keyboard & mouse" : pc.paired() ? "Resume PC input" : "Pair PC input");
         LinearLayout list = scroll();
         text(list,name,18,WHITE,-1,22);
         String code = pc.code();
@@ -352,6 +359,16 @@ final class RemotePanel extends LinearLayout {
         drawPage();
     }
 
+    private void updateResume() {
+        boolean missing = !pc.connected() || !accessibility() || !Settings.canDrawOverlays(activity);
+        gear.setCompoundDrawables(null,glyph(4,missing ? ORANGE : WHITE),null,null);
+        resumeButton.setVisibility(!pc.connected() && pc.paired() ? VISIBLE : GONE);
+        resumeButton.setEnabled(!pc.busy());
+        resumeButton.setText(pc.needsReset() ? "Review PC pairing" : pc.busy() ?
+            "Connecting keyboard & mouse..." : pc.retrying() ? "Reconnecting input · Retry now" :
+            "Resume keyboard & mouse");
+    }
+
     private void remote() {
         LinearLayout bar = line(this,48,0);
         LinearLayout label = add(bar,new LinearLayout(activity),0,0);
@@ -361,15 +378,19 @@ final class RemotePanel extends LinearLayout {
         host.setSingleLine();
         host.setTypeface(Typeface.DEFAULT_BOLD);
         trackingLabel = text(label,tracking,12,GRAY,-1,3);
-        boolean missing = !pc.connected() || !accessibility() || !Settings.canDrawOverlays(activity);
-        TextView gear = button(bar,"",48,6,() -> go("settings"));
-        gear.setCompoundDrawables(null,glyph(4,missing ? ORANGE : WHITE),null,null);
+        gear = button(bar,"",48,6,() -> go("settings"));
         gear.setPadding(0,dp(12),0,0);
         gear.setContentDescription("Settings");
         TextView end = button(bar,"",48,8,() -> go("end"));
         end.setCompoundDrawables(null,glyph(5,0xffff9483),null,null);
         end.setPadding(0,dp(12),0,0);
         end.setContentDescription("End stream");
+        resumeButton = button(this,"",46,10,() -> {
+            if (pc.needsReset()) pair(-1);
+            else pc.resumeNow();
+        });
+        resumeButton.setTextColor(ORANGE);
+        updateResume();
         LinearLayout tabs = line(this,72,16);
         tabs.setBackground(round(0xff0c0d12,18,scale));
         tabs.setPadding(dp(4),dp(4),dp(4),dp(4));

@@ -46,6 +46,8 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     private volatile Link link;
     private boolean enabled = true, background;
     private volatile boolean resetRequired;
+    private final ResumePolicy resume = new ResumePolicy();
+    private final Runnable retry = this::resumePaired;
     private final Shortcuts shortcuts = new Shortcuts();
     private int buttons;
     private float dx, dy;
@@ -79,7 +81,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
             activity.addContentView(current, new ViewGroup.LayoutParams(-1, -1));
             current.panel.drawPage();
             current.requestApplyInsets();
-            current.resumePaired();
+            current.post(current.retry);
         });
     }
 
@@ -117,7 +119,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
                 view.actions.clear();
                 view.stopLink("PC input: Paused");
             } else {
-                view.resumePaired();
+                view.restartResume();
                 view.panel.drawPage();
             }
         });
@@ -127,6 +129,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     boolean paired() { return pairing.getBaseFile().exists(); }
     boolean busy() { return link != null && !link.ready; }
     boolean needsReset() { return resetRequired; }
+    boolean retrying() { return resume.delay != 0; }
     String code() { return link == null ? null : link.code; }
     boolean confirmed() { return link != null && link.consent.getCount() == 0; }
 
@@ -135,6 +138,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     }
 
     void toggle() {
+        cancelResume();
         if (resetRequired) {
             pairing.delete();
             resetRequired = false;
@@ -145,6 +149,13 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
         if (enabled) begin(!paired());
         else stopLink("PC input: Off");
         activity.getSharedPreferences("pc-input", 0).edit().putBoolean(host, !enabled).apply();
+    }
+
+    void resumeNow() {
+        if (current != this || !paired() || resetRequired || link != null) return;
+        enabled = true;
+        activity.getSharedPreferences("pc-input", 0).edit().putBoolean(host,false).apply();
+        restartResume();
     }
 
     public static void close() {
@@ -159,8 +170,46 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
         if (getParent() instanceof ViewGroup) ((ViewGroup)getParent()).removeView(this);
     }
 
+    static final class ResumePolicy {
+        int delay;
+
+        static boolean allowed(boolean enabled, boolean foreground, boolean paired, boolean resetRequired) {
+            return enabled && foreground && paired && !resetRequired;
+        }
+
+        int nextDelay() {
+            delay = delay == 0 ? 500 : Math.min(8000, delay * 2);
+            return delay;
+        }
+
+        static boolean identityFailure(Throwable error) {
+            for (Throwable t = error; t != null; t = t.getCause())
+                if (t instanceof CertificateException || t instanceof javax.net.ssl.SSLPeerUnverifiedException)
+                    return true;
+            return false;
+        }
+    }
+
+    private void cancelResume() {
+        removeCallbacks(retry);
+        resume.delay = 0;
+    }
+
+    private void restartResume() {
+        cancelResume();
+        resumePaired();
+    }
+
+    private boolean mayResume() {
+        return current == this && link == null && ResumePolicy.allowed(enabled,
+            !background && isShown() && hasWindowFocus() && activity.hasWindowFocus(), paired(), resetRequired);
+    }
+
     private void resumePaired() {
-        if (enabled && pairing.getBaseFile().exists()) begin(false);
+        removeCallbacks(retry);
+        if (!mayResume()) return;
+        begin(false);
+        panel.inputChanged();
     }
 
     private void begin(boolean first) {
@@ -171,6 +220,11 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     }
 
     private void stopLink(String message) {
+        stopLink(message, false);
+    }
+
+    private void stopLink(String message, boolean transientFailure) {
+        removeCallbacks(retry);
         Link old = link;
         link = null;
         shortcuts.clear();
@@ -187,13 +241,20 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
         buttons = 0;
         dx = dy = 0;
         status = message;
+        if (transientFailure && mayResume()) {
+            // Video can start before the Windows companion sees ALVR's Streaming event.
+            postDelayed(retry, resume.nextDelay());
+        } else {
+            resume.delay = 0;
+        }
         if (current == this) panel.inputChanged();
     }
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
+        cancelResume();
         if (focused) {
-            resumePaired();
+            post(retry);
             panel.inputChanged();
         } else {
             action("up");
@@ -380,14 +441,20 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
 
         @Override public void run() {
             String failure = "Retry input\nPC input disconnected";
+            boolean retryable = false;
             try {
                 byte[] saved = first ? null : pairing.readFully();
-                if (saved != null && saved.length != 64) throw new IOException("Invalid pairing file");
+                if (saved != null && saved.length != 64) {
+                    resetRequired = true;
+                    failure = "Reset pairing\nInvalid saved pairing";
+                    return;
+                }
                 byte[] known = first ? null : Arrays.copyOf(saved, 32);
                 byte[] secret = first ? new byte[32] : Arrays.copyOfRange(saved, 32, 64);
                 if (first) new SecureRandom().nextBytes(secret);
                 SSLContext tls = SSLContext.getInstance("TLS");
                 tls.init(null, new TrustManager[]{new PinnedHost(known)}, null);
+                retryable = !first;
                 socket.connect(new InetSocketAddress(host, 9946), 4000);
                 socket.setTcpNoDelay(true);
                 try (SSLSocket channel = (SSLSocket)tls.getSocketFactory().createSocket(socket, host, 9946, true)) {
@@ -418,16 +485,19 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
                     channel.setSoTimeout(first ? 93000 : 5000);
                     int reply = channel.getInputStream().read();
                     if (reply != 1) {
+                        retryable = !first && reply == -1;
                         if (reply == 0 && !first) pairing.delete();
                         failure = reply == 0 ? "Pair PC input\nCheck pairing on ALVR Beam Streamer" : "Retry input\nPC input unavailable";
                         return;
                     }
                     if (link != this) return;
                     if (first) save(sha.digest(certificate), secret);
+                    retryable = true;
                     Arrays.fill(secret, (byte)0);
                     ready = true;
                     post(() -> {
                         if (link != this || current != PcControls.this) return;
+                        cancelResume();
                         status = "PC input: On";
                         devices.registerInputDeviceListener(PcControls.this, null);
                         captureMouse();
@@ -445,10 +515,11 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
                 interrupt();
             } catch (GeneralSecurityException | IOException e) {
                 if (link == this) {
-                    if (e instanceof javax.net.ssl.SSLHandshakeException) {
+                    if (ResumePolicy.identityFailure(e)) {
+                        retryable = false;
                         resetRequired = !first;
                         failure = first ? "Pair PC input\nTLS unavailable" : "Reset pairing\nCheck the PC identity";
-                    }
+                    } else if (e instanceof GeneralSecurityException) retryable = false;
                     Log.w("AVTL", "PC input unavailable: " + e.getClass().getSimpleName());
                 }
             } finally {
@@ -456,7 +527,8 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
                 try { socket.close(); }
                 catch (IOException e) { Log.w("AVTL", "Input socket close failed", e); }
                 String message = failure;
-                post(() -> { if (link == this) stopLink(message); });
+                boolean reconnect = retryable;
+                post(() -> { if (link == this) stopLink(message,reconnect); });
             }
         }
     }

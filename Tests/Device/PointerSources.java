@@ -7,6 +7,22 @@ import java.util.List;
 
 public final class PointerSources {
     public static void main(String[] args) {
+        PcControls.ResumePolicy resume = new PcControls.ResumePolicy();
+        if (!PcControls.ResumePolicy.allowed(true,true,true,false)
+                || PcControls.ResumePolicy.allowed(false,true,true,false)
+                || PcControls.ResumePolicy.allowed(true,false,true,false)
+                || PcControls.ResumePolicy.allowed(true,true,false,false)
+                || PcControls.ResumePolicy.allowed(true,true,true,true))
+            throw new AssertionError("Resume must respect pause, foreground, pairing and identity");
+        for (int delay : new int[]{500,1000,2000,4000,8000,8000})
+            if (resume.nextDelay() != delay) throw new AssertionError("Unbounded reconnect rate");
+        javax.net.ssl.SSLHandshakeException closed = new javax.net.ssl.SSLHandshakeException("Peer closed");
+        if (PcControls.ResumePolicy.identityFailure(closed))
+            throw new AssertionError("Early disconnect is not a changed PC identity");
+        closed.initCause(new java.security.cert.CertificateException("Identity mismatch"));
+        if (!PcControls.ResumePolicy.identityFailure(closed))
+            throw new AssertionError("Do not keep retrying a PC with a different identity");
+
         ArrayList<String> sent = new ArrayList<>();
         PhoneInput phone = new PhoneInput((code,value) -> sent.add(code+":"+value));
         phone.edit("draft",true);
