@@ -1,0 +1,44 @@
+param([string]$Editor = 'C:\Program Files\Unity\Hub\Editor\6000.3.5f2\Editor', [switch]$Replay)
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$root = Split-Path $PSScriptRoot
+$apk = "$root\Build\ALVR-Beam.apk"
+if ($Replay) { $apk = "$root\Build\DeviceTests\AVTL-Replay.apk" }
+$android = "$Editor\Data\PlaybackEngines\AndroidPlayer"
+$tools = "$android\SDK\build-tools\36.0.0"
+$env:JAVA_HOME = "$android\OpenJDK"
+& "$tools\apksigner.bat" verify $apk
+$app = & "$tools\aapt.exe" dump badging $apk | Out-String
+foreach ($tag in "package: name='com.avtl.beam'", "application-label:'ALVR Beam'", "native-code: 'arm64-v8a'",
+                 "launchable-activity: name='ai.nreal.activitylife.NRXRActivity'",
+                 'android.permission.SYSTEM_ALERT_WINDOW',
+                 'android.permission.INTERNET', 'android.permission.WAKE_LOCK', 'android.permission.ACCESS_WIFI_STATE') {
+    if (!$app.Contains($tag)) { throw "Missing $tag" }
+}
+if ($app.Contains('android.permission.RECORD_AUDIO')) { throw 'Unexpected microphone access in playback-only build' }
+$manifest = & "$tools\aapt.exe" dump xmltree $apk AndroidManifest.xml | Out-String
+if (!$manifest.Contains('nreal_sdk') -or !$manifest.Contains('1|XrealLight|2|XrealAir')) {
+    throw 'XREAL runtime metadata missing'
+}
+foreach ($tag in 'nr_features','multiResume','ai.nreal.activitylife.UnityPlayerActivity',
+                 'com.avtl.beam.WinKeyService','android.permission.BIND_ACCESSIBILITY_SERVICE',
+                 'android.accessibilityservice.AccessibilityService') {
+    if (!$manifest.Contains($tag)) { throw "Missing $tag in Android manifest" }
+}
+$resources = & "$tools\aapt2.exe" dump resources $apk | Out-String
+if ($resources -notmatch 'xml/avtl_win_key\s+\(\)\s+\(file\)\s+(\S+\.xml)') {
+    throw 'Missing Windows key service resource'
+}
+$service = & "$tools\aapt.exe" dump xmltree $apk $Matches[1] | Out-String
+if ($service -notmatch 'canRequestFilterKeyEvents.*0xffffffff' -or
+    $service -notmatch 'canRetrieveWindowContent.*0x0\b' -or $service.Contains('accessibilityFlags')) {
+    throw 'Win key filter must be opt-in at runtime without screen access'
+}
+$zip = [IO.Compression.ZipFile]::OpenRead($apk)
+try {
+    foreach ($path in 'assets/ALVR-LICENSE.txt','assets/bin/Data/UnitySubsystems/XREALXRPlugin/UnitySubsystemsManifest.json',
+             'lib/arm64-v8a/libil2cpp.so','lib/arm64-v8a/libXREALXRPlugin.so','lib/arm64-v8a/libavtl.so','lib/arm64-v8a/libalvr_client_core.so') {
+        if (!$zip.GetEntry($path).Length) { throw "Missing $path" }
+    }
+} finally { $zip.Dispose() }
+Get-Item $apk | Select-Object FullName,Length,LastWriteTime

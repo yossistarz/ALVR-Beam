@@ -1,0 +1,12 @@
+* text=auto
+*.bat text eol=crlf
+*.patch text eol=lf
+*.java text eol=lf
+*.ps1 text eol=lf
+*.asset text eol=lf
+*.meta text eol=lf
+*.unity text eol=lf
+*.cs text eol=lf
+*.shader text eol=lf
+*.xml text eol=lf
+*.md text eol=lf

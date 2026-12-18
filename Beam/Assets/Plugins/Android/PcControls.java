@@ -1,0 +1,483 @@
+package com.avtl.beam;
+
+import android.app.Activity;
+import android.hardware.input.InputManager;
+import android.util.AtomicFile;
+import android.util.Log;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+
+import java.io.DataOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.TimeUnit;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
+
+// Attached only to the phone activity, not the XREAL display.
+public final class PcControls extends FrameLayout implements InputManager.InputDeviceListener {
+    private static volatile PcControls current;
+    private final Activity activity;
+    private final InputManager devices;
+    private final String host;
+    private final AtomicFile pairing;
+    private final ConcurrentLinkedQueue<String> actions = new ConcurrentLinkedQueue<>();
+    private final RemotePanel panel;
+    private volatile String status = "Pair PC input";
+    private volatile Link link;
+    private boolean enabled = true, background;
+    private volatile boolean resetRequired;
+    private final Shortcuts shortcuts = new Shortcuts();
+    private int buttons;
+    private float dx, dy;
+
+    private PcControls(Activity activity, String host, String name, String tracking,
+                       boolean hands, boolean supported, boolean muted, int height, int overlay, int warp) {
+        super(activity);
+        this.activity = activity;
+        this.host = host;
+        devices = activity.getSystemService(InputManager.class);
+        pairing = new AtomicFile(new File(activity.getNoBackupFilesDir(), "avtl-input-" + host));
+        enabled = !activity.getSharedPreferences("pc-input", 0).getBoolean(host, false);
+        if (!enabled) status = "PC input: Off";
+        panel = new RemotePanel(this, activity, name, tracking, hands, supported, muted, height, overlay, warp);
+        addView(panel, new LayoutParams(-1, -1));
+        setOnApplyWindowInsetsListener((view, insets) -> {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets area = insets.getInsets(android.view.WindowInsets.Type.ime()
+                    | android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+                setPadding(area.left, area.top, area.right, area.bottom);
+            }
+            return insets;
+        });
+    }
+
+    public static void open(Activity activity, String host, String name, String tracking,
+                            boolean hands, boolean supported, boolean muted, int height, int overlay, int warp) {
+        activity.runOnUiThread(() -> {
+            if (current != null) current.detach();
+            current = new PcControls(activity, host, name, tracking, hands, supported, muted, height, overlay, warp);
+            activity.addContentView(current, new ViewGroup.LayoutParams(-1, -1));
+            current.panel.drawPage();
+            current.requestApplyInsets();
+            current.resumePaired();
+        });
+    }
+
+    public static String pollAction() {
+        PcControls view = current;
+        return view == null ? null : view.actions.poll();
+    }
+
+    void action(String command) {
+        if (current == this && !background) actions.offer(command);
+    }
+
+    public static void update(String tracking, String detail, boolean hands, boolean muted) {
+        PcControls view = current;
+        if (view == null) return;
+        view.activity.runOnUiThread(() -> {
+            if (current == view) view.panel.update(tracking, detail, hands, muted);
+        });
+    }
+
+    public static void switchFailed(boolean hands) {
+        PcControls view = current;
+        if (view != null) view.activity.runOnUiThread(() -> {
+            if (current == view) view.panel.switchFailed(hands);
+        });
+    }
+
+    public static void background(boolean active) {
+        PcControls view = current;
+        if (view == null) return;
+        view.activity.runOnUiThread(() -> {
+            if (view != current) return;
+            view.background = active;
+            if (active) {
+                view.actions.clear();
+                view.stopLink("PC input: Paused");
+            } else {
+                view.resumePaired();
+                view.panel.drawPage();
+            }
+        });
+    }
+
+    String status() { return status; }
+    boolean paired() { return pairing.getBaseFile().exists(); }
+    boolean busy() { return link != null && !link.ready; }
+    boolean needsReset() { return resetRequired; }
+    String code() { return link == null ? null : link.code; }
+    boolean confirmed() { return link != null && link.consent.getCount() == 0; }
+
+    void confirm(String code) {
+        if (link != null && code.equals(link.code)) link.consent.countDown();
+    }
+
+    void toggle() {
+        if (resetRequired) {
+            pairing.delete();
+            resetRequired = false;
+            status = "Pair PC input";
+            return;
+        }
+        enabled = link == null;
+        if (enabled) begin(!paired());
+        else stopLink("PC input: Off");
+        activity.getSharedPreferences("pc-input", 0).edit().putBoolean(host, !enabled).apply();
+    }
+
+    public static void close() {
+        PcControls view = current;
+        current = null;
+        if (view != null) view.activity.runOnUiThread(view::detach);
+    }
+
+    private void detach() {
+        panel.dismissKeyboard();
+        stopLink("PC input: Off");
+        if (getParent() instanceof ViewGroup) ((ViewGroup)getParent()).removeView(this);
+    }
+
+    private void resumePaired() {
+        if (enabled && pairing.getBaseFile().exists()) begin(false);
+    }
+
+    private void begin(boolean first) {
+        if (current != this || background || link != null || !activity.hasWindowFocus()) return;
+        status = first ? "Cancel pairing" : "Connecting...";
+        link = new Link(first);
+        link.start();
+    }
+
+    private void stopLink(String message) {
+        Link old = link;
+        link = null;
+        shortcuts.clear();
+        WinKeyService.update();
+        if (old != null) {
+            old.interrupt();
+            try { old.socket.close(); }
+            catch (IOException e) { Log.w("AVTL", "Could not close PC input", e); }
+        }
+        devices.unregisterInputDeviceListener(this);
+        if (hasPointerCapture()) releasePointerCapture();
+        clearFocus();
+        setFocusableInTouchMode(false);
+        buttons = 0;
+        dx = dy = 0;
+        status = message;
+        if (current == this) panel.inputChanged();
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) {
+            resumePaired();
+            panel.inputChanged();
+        } else {
+            action("up");
+            if (link != null) stopLink("PC input: Paused");
+        }
+    }
+
+    boolean connected() {
+        return current == this && !background && link != null && link.ready && hasWindowFocus();
+    }
+
+    static boolean canCapture() {
+        PcControls view = current;
+        return view != null && view.connected() && view.isShown() && view.activity.hasWindowFocus();
+    }
+
+    static final class Shortcuts {
+        private final HashSet<Long> held = new HashSet<>();
+
+        boolean take(int device, int key, boolean down, boolean meta) {
+            long id = ((long)device << 32) | key;
+            if (!down) return held.remove(id);
+            if (key != KeyEvent.KEYCODE_META_LEFT && key != KeyEvent.KEYCODE_META_RIGHT &&
+                    !(meta && (held.contains(((long)device << 32) | KeyEvent.KEYCODE_META_LEFT)
+                            || held.contains(((long)device << 32) | KeyEvent.KEYCODE_META_RIGHT))))
+                return held.contains(id);
+            held.add(id);
+            return true;
+        }
+
+        void clear() { held.clear(); }
+    }
+
+    static boolean forwardShortcut(KeyEvent e) {
+        PcControls view = current;
+        if (!canCapture() || !keyboardEvent(e)) return false;
+        boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        if (!view.shortcuts.take(e.getDeviceId(), e.getKeyCode(), down, e.isMetaPressed())) return false;
+        view.send(e.getKeyCode(), down ? 1 : 0);
+        return true;
+    }
+
+    static void releaseShortcuts() {
+        PcControls view = current;
+        if (view != null) {
+            view.shortcuts.clear();
+            view.send(-1, 0);
+        }
+    }
+
+    void send(int code, int value) {
+        if (connected() && !link.events.offer(((long)code << 32) | (value & 0xffffffffL)))
+            stopLink("Retry input\nInput queue full");
+    }
+
+    private static boolean physical(InputDevice d) {
+        return d != null && d.isExternal() && !d.isVirtual();
+    }
+
+    static boolean pointerSource(int sources) {
+        // Capture can reconfigure a mouse into a relative mouse or touchpad.
+        // Test whole source masks: touchscreens share the pointer class bit.
+        return (sources & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE
+            || (sources & InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE
+            || (sources & InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD;
+    }
+
+    String peripherals() {
+        boolean mouse = false, keyboard = false;
+        for (int id : devices.getInputDeviceIds()) {
+            InputDevice d = devices.getInputDevice(id);
+            if (!physical(d)) continue;
+            mouse |= pointerSource(d.getSources());
+            keyboard |= d.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC;
+        }
+        return keyboard && mouse ? "Keyboard + mouse connected" : keyboard ? "Keyboard connected"
+            : mouse ? "Mouse connected" : "None connected · use phone controls";
+    }
+
+    private void captureMouse() {
+        if (!connected()) return;
+        setFocusableInTouchMode(true);
+        if (!hasFocus()) requestFocus();
+        for (int id : devices.getInputDeviceIds()) {
+            InputDevice device = devices.getInputDevice(id);
+            if (physical(device) && pointerSource(device.getSources())) {
+                if (!hasPointerCapture()) requestPointerCapture();
+                return;
+            }
+        }
+        if (hasPointerCapture()) releasePointerCapture();
+    }
+
+    @Override public void onInputDeviceAdded(int id) { captureMouse(); panel.devicesChanged(); }
+    @Override public void onInputDeviceChanged(int id) { captureMouse(); panel.devicesChanged(); }
+    @Override public void onInputDeviceRemoved(int id) {
+        buttons = 0;
+        releaseShortcuts();
+        captureMouse();
+        panel.devicesChanged();
+    }
+
+    @Override public void onPointerCaptureChange(boolean captured) {
+        super.onPointerCaptureChange(captured);
+        if (!captured && buttons != 0) {
+            buttons = 0;
+            send(-1, 0);
+        }
+    }
+
+    private static boolean keyboardEvent(KeyEvent e) {
+        int key = e.getKeyCode();
+        boolean windows = key == KeyEvent.KEYCODE_META_LEFT || key == KeyEvent.KEYCODE_META_RIGHT;
+        return physical(e.getDevice()) && e.isFromSource(InputDevice.SOURCE_KEYBOARD)
+            && (windows || !e.isSystem()) && key != KeyEvent.KEYCODE_UNKNOWN
+            && (e.getAction() == KeyEvent.ACTION_DOWN || e.getAction() == KeyEvent.ACTION_UP);
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent e) {
+        if (!connected() || !keyboardEvent(e)) return super.dispatchKeyEvent(e);
+        send(e.getKeyCode(), e.getAction() == KeyEvent.ACTION_DOWN ? 1 : 0);
+        return true;
+    }
+
+    @Override public boolean dispatchCapturedPointerEvent(MotionEvent e) {
+        if (!connected() || !physical(e.getDevice()) || !pointerSource(e.getSource())) return false;
+        if (e.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+            buttons = 0;
+            send(-1, 0);
+            return true;
+        }
+        if (e.getActionMasked() == MotionEvent.ACTION_MOVE || e.getActionMasked() == MotionEvent.ACTION_HOVER_MOVE) {
+            boolean relative = e.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE);
+            for (int i = 0; i < e.getHistorySize(); i++) {
+                dx += relative ? e.getHistoricalX(i) : e.getHistoricalAxisValue(MotionEvent.AXIS_RELATIVE_X, i);
+                dy += relative ? e.getHistoricalY(i) : e.getHistoricalAxisValue(MotionEvent.AXIS_RELATIVE_Y, i);
+            }
+            dx += relative ? e.getX() : e.getAxisValue(MotionEvent.AXIS_RELATIVE_X);
+            dy += relative ? e.getY() : e.getAxisValue(MotionEvent.AXIS_RELATIVE_Y);
+            int x = Math.round(dx), y = Math.round(dy);
+            dx -= x;
+            dy -= y;
+            if (x != 0 || y != 0) send(-2, (x << 16) | (y & 0xffff));
+        }
+        int next = e.getButtonState();
+        for (int bit = 0; bit < 3; bit++) {
+            int mask = 1 << bit;
+            if (((next ^ buttons) & mask) != 0) send(-5 - bit, (next & mask) == 0 ? 0 : 1);
+        }
+        buttons = next;
+        if (e.getActionMasked() == MotionEvent.ACTION_SCROLL) {
+            int vertical = Math.round(e.getAxisValue(MotionEvent.AXIS_VSCROLL) * 120);
+            int horizontal = Math.round(e.getAxisValue(MotionEvent.AXIS_HSCROLL) * 120);
+            if (vertical != 0) send(-3, vertical);
+            if (horizontal != 0) send(-4, horizontal);
+        }
+        return true;
+    }
+
+    private final class Link extends Thread {
+        final Socket socket = new Socket();
+        final ArrayBlockingQueue<Long> events = new ArrayBlockingQueue<>(1024);
+        final CountDownLatch consent = new CountDownLatch(1);
+        volatile String code;
+        final boolean first;
+        volatile boolean ready;
+
+        Link(boolean first) {
+            super("AVTL-PC-input");
+            this.first = first;
+        }
+
+        private void save(byte[] pin, byte[] secret) throws IOException {
+            FileOutputStream out = pairing.startWrite();
+            try {
+                out.write(pin);
+                out.write(secret);
+                pairing.finishWrite(out);
+            } catch (IOException e) {
+                pairing.failWrite(out);
+                throw e;
+            }
+        }
+
+        @Override public void run() {
+            String failure = "Retry input\nPC input disconnected";
+            try {
+                byte[] saved = first ? null : pairing.readFully();
+                if (saved != null && saved.length != 64) throw new IOException("Invalid pairing file");
+                byte[] known = first ? null : Arrays.copyOf(saved, 32);
+                byte[] secret = first ? new byte[32] : Arrays.copyOfRange(saved, 32, 64);
+                if (first) new SecureRandom().nextBytes(secret);
+                SSLContext tls = SSLContext.getInstance("TLS");
+                tls.init(null, new TrustManager[]{new PinnedHost(known)}, null);
+                socket.connect(new InetSocketAddress(host, 9946), 4000);
+                socket.setTcpNoDelay(true);
+                try (SSLSocket channel = (SSLSocket)tls.getSocketFactory().createSocket(socket, host, 9946, true)) {
+                    channel.setSoTimeout(5000);
+                    channel.startHandshake();
+                    byte[] certificate = channel.getSession().getPeerCertificates()[0].getEncoded();
+                    MessageDigest sha = MessageDigest.getInstance("SHA-256");
+                    if (first && link == this) {
+                        sha.update(certificate);
+                        byte[] fingerprint = sha.digest(secret);
+                        StringBuilder display = new StringBuilder();
+                        for (int i = 0; i < 6; i++) display.append(String.format(Locale.ROOT, "%02X", fingerprint[i]));
+                        code = display.toString();
+                        post(() -> { if (link == this) panel.inputChanged(); });
+                    }
+                    DataOutputStream out = new DataOutputStream(channel.getOutputStream());
+                    out.writeByte(first ? 1 : 2);
+                    out.write(secret);
+                    out.flush();
+                    if (first) {
+                        if (!consent.await(90, TimeUnit.SECONDS) || link != this) {
+                            failure = "Pair PC input\nPairing expired";
+                            return;
+                        }
+                        out.writeByte(1);
+                        out.flush();
+                    }
+                    channel.setSoTimeout(first ? 93000 : 5000);
+                    int reply = channel.getInputStream().read();
+                    if (reply != 1) {
+                        if (reply == 0 && !first) pairing.delete();
+                        failure = reply == 0 ? "Pair PC input\nCheck pairing on ALVR Beam Streamer" : "Retry input\nPC input unavailable";
+                        return;
+                    }
+                    if (link != this) return;
+                    if (first) save(sha.digest(certificate), secret);
+                    Arrays.fill(secret, (byte)0);
+                    ready = true;
+                    post(() -> {
+                        if (link != this || current != PcControls.this) return;
+                        status = "PC input: On";
+                        devices.registerInputDeviceListener(PcControls.this, null);
+                        captureMouse();
+                        WinKeyService.update();
+                        panel.inputChanged();
+                    });
+                    while (link == this && !isInterrupted()) {
+                        Long packet = events.poll(400, TimeUnit.MILLISECONDS);
+                        if (link != this) break;
+                        out.writeLong(packet == null ? 0 : packet);
+                        out.flush();
+                    }
+                }
+            } catch (InterruptedException e) {
+                interrupt();
+            } catch (GeneralSecurityException | IOException e) {
+                if (link == this) {
+                    if (e instanceof javax.net.ssl.SSLHandshakeException) {
+                        resetRequired = !first;
+                        failure = first ? "Pair PC input\nTLS unavailable" : "Reset pairing\nCheck the PC identity";
+                    }
+                    Log.w("AVTL", "PC input unavailable: " + e.getClass().getSimpleName());
+                }
+            } finally {
+                ready = false;
+                try { socket.close(); }
+                catch (IOException e) { Log.w("AVTL", "Input socket close failed", e); }
+                String message = failure;
+                post(() -> { if (link == this) stopLink(message); });
+            }
+        }
+    }
+
+    // Only an explicit Pair action may see a new self-signed certificate. A
+    // resume must match the certificate approved on the two device screens.
+    private static final class PinnedHost implements X509TrustManager {
+        final byte[] pin;
+        PinnedHost(byte[] pin) { this.pin = pin; }
+        public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+        public void checkClientTrusted(X509Certificate[] c, String type) throws CertificateException {
+            throw new CertificateException("Server only");
+        }
+        public void checkServerTrusted(X509Certificate[] chain, String type) throws CertificateException {
+            if (chain == null || chain.length != 1) throw new CertificateException("Expected one AVTL host certificate");
+            chain[0].checkValidity();
+            try {
+                chain[0].verify(chain[0].getPublicKey());
+                if (pin != null && !MessageDigest.isEqual(pin, MessageDigest.getInstance("SHA-256").digest(chain[0].getEncoded())))
+                    throw new CertificateException("PC identity changed");
+            } catch (GeneralSecurityException e) { throw new CertificateException(e); }
+        }
+    }
+}

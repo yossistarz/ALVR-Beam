@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="avtl_win_description">Send the physical Windows key and its shortcuts to your paired PC instead of opening Android apps. Android allows this service to observe key presses. ALVR Beam requests key filtering only while streaming with PC input on and the app in focus. It does not read the screen or save keystrokes.</string>
+</resources>

@@ -1,0 +1,4 @@
+[submodule "alvr"]
+	path = upstream/alvr
+	url = https://github.com/alvr-org/ALVR.git
+	shallow = true

@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <Product>ALVR Beam Streamer</Product>
+    <AssemblyTitle>ALVR Beam Streamer</AssemblyTitle>
+    <Description>ALVR Beam Streamer</Description>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PlatformTarget>x64</PlatformTarget>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\Beam\Assets\Session.cs" Link="Session.cs" />
+    <Compile Include="$(IntermediateOutputPath)openvr_api.g.cs" />
+    <None Include="..\upstream\alvr\openvr\bin\win64\openvr_api.dll" Link="openvr_api.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\upstream\alvr\openvr\LICENSE" Link="OpenVR-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\upstream\alvr\LICENSE" Link="ALVR-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\LICENSE;..\CREDITS.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="PrepareOpenVr" BeforeTargets="CoreCompile">
+    <Copy SourceFiles="..\upstream\alvr\openvr\headers\openvr_api.cs" DestinationFiles="$(IntermediateOutputPath)openvr_api.g.cs" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

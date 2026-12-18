@@ -1,0 +1,115 @@
+#nullable enable
+using System;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+
+namespace Avtl
+{
+    public static class Discovery
+    {
+        public const int Port = 9946;
+        public const string Query = "AVTL/1 DISCOVER";
+        public const string Prefix = "AVTL/1 PC ";
+        public const string Waiting = "AVTL/1 WAIT ";
+        public const string Declined = "AVTL/1 DECLINE ";
+        public const string View = "AVTL/1 VIEW";
+        public const string Game = "AVTL/1 GAME";
+        public const string Desktop = "AVTL/1 DESKTOP";
+
+        public static string? WaitingClient(byte[] bytes)
+        {
+            if (bytes.Length != Waiting.Length + 11) return null;
+            string text = Encoding.ASCII.GetString(bytes);
+            if (!text.StartsWith(Waiting, StringComparison.Ordinal) || !text.EndsWith(".client", StringComparison.Ordinal))
+                return null;
+            string id = text.Substring(Waiting.Length);
+            for (int i = 0; i < 4; i++) if (id[i] < '0' || id[i] > '9') return null;
+            return id;
+        }
+
+        public static bool TryAddress(string input, out IPAddress ip)
+        {
+            ip = IPAddress.None;
+            string text = input.Trim();
+            if (!IPAddress.TryParse(text, out var parsed) || parsed.AddressFamily != AddressFamily.InterNetwork
+                || parsed.ToString() != text || IPAddress.IsLoopback(parsed)) return false;
+            byte[] bytes = parsed.GetAddressBytes();
+            if (bytes[0] == 0 || bytes[0] >= 224) return false;
+            ip = parsed;
+            return true;
+        }
+
+        public static uint HostNumber(IPAddress ip)
+        {
+            var b = ip.GetAddressBytes();
+            return ((uint)b[0] << 24) | ((uint)b[1] << 16) | ((uint)b[2] << 8) | b[3];
+        }
+
+        public static string? ParseReply(byte[] reply)
+        {
+            if (reply.Length <= Prefix.Length || reply.Length > Prefix.Length + 63) return null;
+            string text = Encoding.UTF8.GetString(reply);
+            if (!text.StartsWith(Prefix, StringComparison.Ordinal)) return null;
+            string name = text.Substring(Prefix.Length);
+            foreach (char c in name)
+                if (!char.IsLetterOrDigit(c) && c != '-' && c != '_') return null;
+            return name;
+        }
+    }
+
+    public enum OverlayMode { Auto, Show, Hide }
+
+    public sealed class OverlayState
+    {
+        public OverlayMode Mode { get; set; }
+        float hideUntil;
+
+        public void Receive(string message, float now)
+        {
+            if (message == Discovery.Game) hideUntil = now + 2;
+            if (message == Discovery.Desktop) hideUntil = 0;
+        }
+
+        public bool Visible(float now) => Mode == OverlayMode.Show ||
+            (Mode == OverlayMode.Auto && now >= hideUntil);
+    }
+
+    public enum Tracking { None, Rotation, Position }
+
+    // Android can deliver down and up in one Unity tick. Keep the trigger down
+    // across a SteamVR sample, but release immediately on tracking loss.
+    public sealed class Trigger
+    {
+        const float MinSeconds = .08f;
+        bool requested;
+        float earliestRelease;
+        public bool Pressed { get; private set; }
+
+        public bool Update(bool down, bool tracked, float time)
+        {
+            requested = tracked && down;
+            if (requested && !Pressed) earliestRelease = time + MinSeconds;
+            if (!tracked || requested || time >= earliestRelease) Pressed = requested;
+            return Pressed;
+        }
+
+        public bool Sample(bool tracked, float time) => Update(requested, tracked, time);
+    }
+
+    public static class TrackingPolicy
+    {
+        public static bool HoldLastView(bool streaming, float secondsSincePose) =>
+            streaming && secondsSincePose >= 0 && secondsSincePose < .15f;
+
+        // Separate close and release distances prevent noisy fingertips from double-clicking.
+        public static bool Pinched(bool tracked, float meters, bool pressed) =>
+            tracked && meters >= 0 && meters < (pressed ? .035f : .022f);
+
+        public static Tracking Resolve(bool orientationValid, bool sixDofActive, bool positionValid)
+        {
+            if (!orientationValid) return Tracking.None;
+            return sixDofActive && positionValid ? Tracking.Position : Tracking.Rotation;
+        }
+    }
+}

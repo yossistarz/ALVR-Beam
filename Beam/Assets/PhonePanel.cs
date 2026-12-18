@@ -1,0 +1,421 @@
+using System;
+using System.Collections.Generic;
+using System.Net;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.UI;
+
+namespace Avtl
+{
+    public enum WarpMode { Rotation, Focus, Off }
+
+    public sealed class PhonePanel
+    {
+        public WarpMode Warp { get; private set; } = WarpMode.Rotation;
+        static readonly Color Ink = new Color32(250, 250, 254, 255);
+        static readonly Color Muted = new Color32(184, 187, 199, 255);
+        static readonly Color Accent = new Color32(255, 112, 62, 255);
+        static readonly Color Night = new Color32(20, 21, 27, 255);
+        static readonly Color Slate = new Color32(39, 41, 50, 255);
+        static readonly Color Sky = new Color32(102, 222, 178, 255);
+        readonly Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        readonly RectTransform panel;
+        readonly Text brand;
+        readonly Action scan, end, recenter, audio;
+        readonly Action<IPAddress> connect;
+        readonly OverlayState visibility;
+        readonly List<KeyValuePair<IPAddress,string>> hosts = new List<KeyValuePair<IPAddress,string>>();
+        bool searching, manual, running, live, muted, privacy, glassesOnly;
+        string address, client, status, error, entered = "";
+        int index;
+        Text tracking;
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+        string lastTracking, lastDetail;
+        bool lastHands, lastMuted;
+        AndroidJavaClass pc;
+#else
+        Text inputStatus, overlayButton;
+#endif
+        BeamInput input;
+        readonly Sprite rounded;
+
+        public PhonePanel(Action scan, Action<IPAddress> connect, Action end, Action recenter, Action audio, OverlayState visibility)
+        {
+            this.visibility = visibility;
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+            Warp = (WarpMode)Mathf.Clamp(PlayerPrefs.GetInt("warp",0),0,2);
+            visibility.Mode = (OverlayMode)Mathf.Clamp(PlayerPrefs.GetInt("overlay",0),0,2);
+#endif
+            this.scan = scan;
+            this.connect = connect;
+            this.end = end;
+            this.recenter = recenter;
+            this.audio = audio;
+            new GameObject("Touch", typeof(EventSystem), typeof(StandaloneInputModule));
+            var canvas = new GameObject("Beam Pro", typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
+            canvas.GetComponent<Canvas>().renderMode = RenderMode.ScreenSpaceOverlay;
+            var scaler = canvas.GetComponent<CanvasScaler>();
+            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+            scaler.referenceResolution = new Vector2(720, 1360);
+            scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.Expand;
+            canvas.AddComponent<Image>().color = Night;
+            var texture = new Texture2D(64, 64, TextureFormat.RGBA32, false);
+            for (int y = 0; y < 64; y++)
+                for (int x = 0; x < 64; x++)
+                {
+                    var delta = new Vector2(x - 31.5f, y - 31.5f);
+                    texture.SetPixel(x,y,new Color(1,1,1,Mathf.Clamp01(32 - delta.magnitude)));
+                }
+            texture.Apply(false,true);
+            rounded = Sprite.Create(texture,new Rect(0,0,64,64),new Vector2(.5f,.5f),100,
+                0,SpriteMeshType.FullRect,new Vector4(31,31,31,31));
+            panel = new GameObject("Controls", typeof(RectTransform)).GetComponent<RectTransform>();
+            panel.SetParent(canvas.transform, false);
+            panel.sizeDelta = new Vector2(660, 1300);
+            brand = Label(canvas.transform, "ALVR   /   BEAM", 0, -576, 38, Accent, true);
+#if AVTL_REPLAY
+            brand.text = "ALVR BEAM   /   TEST REPLAY";
+#endif
+            tracking = Label(canvas.transform, "", 0, 566, 30, Ink, true);
+        }
+
+        T Make<T>(Transform parent, string name, float x, float y, float w, float h) where T : Graphic
+        {
+            var node = new GameObject(name, typeof(RectTransform));
+            var graphic = node.AddComponent<T>();
+            var rect = graphic.rectTransform;
+            rect.SetParent(parent, false);
+            rect.sizeDelta = new Vector2(w, h);
+            rect.anchoredPosition = new Vector2(x, -y);
+            return graphic;
+        }
+
+        Text Label(Transform parent, string value, float x, float y, int size, Color color,
+            bool bold = false, float w = 640, float h = 108)
+        {
+            var label = Make<Text>(parent, "Text", x, y, w, h);
+            label.font = font;
+            label.fontSize = size;
+            label.fontStyle = bold ? FontStyle.Bold : FontStyle.Normal;
+            label.alignment = TextAnchor.MiddleCenter;
+            label.supportRichText = false;
+            label.text = value;
+            label.color = color;
+            label.raycastTarget = false;
+            return label;
+        }
+
+        Image Button(string text, float y, Action action, bool primary = false, float x = 0, float width = 612)
+        {
+            var image = Card(text, x, y, width, 98);
+            image.color = primary ? Accent : Slate;
+            var btn = image.gameObject.AddComponent<Button>();
+            btn.targetGraphic = image;
+            if (action != null) btn.onClick.AddListener(() => action());
+            Label(image.transform, text, 0, 0, 30, primary ? Night : Ink, true, width);
+            return image;
+        }
+
+        Image Card(string name, float x, float y, float width, float height)
+        {
+            var image = Make<Image>(panel,name,x,y,width,height);
+            image.sprite = rounded;
+            image.type = Image.Type.Sliced;
+            image.color = Slate;
+            return image;
+        }
+
+        public void SetInput(BeamInput source)
+        {
+            input = source;
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+            if (input != null) input.LowPointer = PlayerPrefs.GetInt("height",0) == 0;
+#endif
+        }
+
+        public void SetBackground(bool active)
+        {
+            if (glassesOnly == active) return;
+            glassesOnly = active;
+            if (active && !input.Hands) input.Release();
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+            pc?.CallStatic("background",active);
+#endif
+        }
+
+        public void UpdateRemote()
+        {
+            if (input == null || glassesOnly) return;
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+            if (pc == null) return;
+            for (int i = 0; i < 16; i++)
+            {
+                string action = pc.CallStatic<string>("pollAction");
+                if (string.IsNullOrEmpty(action)) break;
+                switch (action)
+                {
+                    case "down": input.Touch(true); break;
+                    case "up": input.Touch(false); break;
+                    case "center": recenter(); break;
+                    case "steam": input.Dashboard(); break;
+                    case "mute": audio(); break;
+                    case "end": end(); return;
+                    case "hands": case "beam":
+                        if (input.Hands != (action == "hands") && !input.Switch())
+                        {
+                            Debug.LogWarning("[AVTL] XREAL rejected the input source change.");
+                            pc.CallStatic("switchFailed",input.Hands);
+                        }
+                        break;
+                    case "height0": case "height1":
+                        input.LowPointer = action == "height0";
+                        PlayerPrefs.SetInt("height",input.LowPointer ? 0 : 1);
+                        PlayerPrefs.Save();
+                        break;
+                    case "overlay0": case "overlay1": case "overlay2":
+                        visibility.Mode = (OverlayMode)(action[7] - '0');
+                        PlayerPrefs.SetInt("overlay",(int)visibility.Mode);
+                        PlayerPrefs.Save();
+                        break;
+                    case "warp0": case "warp1": case "warp2":
+                        Warp = (WarpMode)(action[4] - '0');
+                        PlayerPrefs.SetInt("warp",(int)Warp);
+                        PlayerPrefs.Save();
+                        break;
+                }
+            }
+            if (lastTracking == tracking.text && lastDetail == input.Status &&
+                lastHands == input.Hands && lastMuted == muted) return;
+            lastTracking = tracking.text;
+            lastDetail = input.Status;
+            lastHands = input.Hands;
+            lastMuted = muted;
+            pc.CallStatic("update",lastTracking,lastDetail ?? "",lastHands,lastMuted);
+#else
+            if (inputStatus != null) inputStatus.text = input.Status;
+#endif
+        }
+
+        public void StopPcInput()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+            if (pc == null) return;
+            pc.CallStatic("close");
+            pc.Dispose();
+            pc = null;
+            lastTracking = lastDetail = null;
+#endif
+        }
+
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+        void DrawInput()
+        {
+            if (pc != null) return;
+            pc = new AndroidJavaClass("com.avtl.beam.PcControls");
+            string name = hosts.Find(host => host.Key.ToString() == address).Value ?? address;
+            using (var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
+            using (var activity = player.GetStatic<AndroidJavaObject>("currentActivity"))
+                pc.CallStatic("open",activity,address,name,tracking.text,input.Hands,input.SupportsHands,
+                    muted,input.LowPointer ? 0 : 1,(int)visibility.Mode,(int)Warp);
+        }
+#else
+        static void Hold(Image button, Action<bool> action)
+        {
+            var trigger = button.gameObject.AddComponent<EventTrigger>();
+            void Bind(EventTriggerType type, bool down)
+            {
+                var entry = new EventTrigger.Entry { eventID = type };
+                entry.callback.AddListener(_ => action(down));
+                trigger.triggers.Add(entry);
+            }
+            Bind(EventTriggerType.PointerDown, true);
+            Bind(EventTriggerType.PointerUp, false);
+            Bind(EventTriggerType.PointerExit, false);
+        }
+
+        Image Disc(Transform parent, int size, Color color)
+        {
+            var image = Make<Image>(parent, "Control pad", 0, 0, size, size);
+            image.sprite = rounded;
+            image.color = color;
+            return image;
+        }
+
+        void DrawInput()
+        {
+            overlayButton = Button("Overlay: " + visibility.Mode, -495, () =>
+            {
+                visibility.Mode = visibility.Mode == OverlayMode.Auto ? OverlayMode.Show :
+                    visibility.Mode == OverlayMode.Show ? OverlayMode.Hide : OverlayMode.Auto;
+                overlayButton.text = "Overlay: " + visibility.Mode;
+            }, false, -157, 298).GetComponentInChildren<Text>();
+            Label(panel, "STREAMING", 157, -495, 23, Sky, true, 298);
+            inputStatus = Label(panel, input.Status, 0, -393, 30, Color.white, true);
+            Button("SteamVR menu", -293, input.Dashboard, false, -157, 298);
+            if (input.SupportsHands)
+                Button(input.Hands ? "Beam pointer" : "Use hands", -293, () =>
+                {
+                    if (input.Switch()) Draw();
+                    else
+                    {
+                        Debug.LogWarning("[AVTL] XREAL rejected the input source change.");
+                        inputStatus.text = "Input switch unavailable";
+                        inputStatus = null;
+                    }
+                }, false, 157, 298);
+            else Button("Center ray", -293, input.CenterPointer, false, 157, 298);
+
+            var ring = Disc(panel, 444, Sky);
+            var pad = Disc(ring.transform, 435, Slate);
+            if (!input.Hands)
+                Hold(pad, down =>
+                {
+                    ring.color = down ? Accent : Sky;
+                    input?.Touch(down);
+                });
+#if AVTL_REPLAY
+            else Hold(pad, down => input.PinchReplay = down);
+            Debug.Log($"[AVTL REPLAY] controls {input.Hands} {Screen.width} {Screen.height} {address}");
+#endif
+            Label(pad.transform, input.Hands ? "Pinch to select" : "Tap to select", 0, -22, 38, Color.white, true, 420);
+            Label(pad.transform, input.Hands ? "Thumb + index" : "Hold to drag", 0, 40, 26, Sky, false, 420);
+            if (!input.Hands)
+            {
+                var height = Button(input.LowPointer ? "Low" : "Eye", 174, () =>
+                {
+                    input.LowPointer = !input.LowPointer;
+                    Draw();
+                }, false, 251, 110);
+                height.rectTransform.sizeDelta = new Vector2(110, 78);
+            }
+            Button("Recenter", 305, recenter, false, -157, 298);
+            Button(muted ? "Unmute" : "Mute", 305, audio, false, 157, 298);
+            string warp = Warp == WarpMode.Rotation ? "Rotation" : Warp == WarpMode.Focus ? "2 m" : "Off";
+            Button("Warp: " + warp, 433, () =>
+            {
+                Warp = Warp == WarpMode.Rotation ? WarpMode.Focus :
+                    Warp == WarpMode.Focus ? WarpMode.Off : WarpMode.Rotation;
+                Debug.Log("[AVTL] Warp: " + Warp);
+                Draw();
+            }, false, -157, 298);
+            Button("End stream", 433, end, false, 157, 298);
+        }
+#endif
+
+        public void ShowHosts(Dictionary<IPAddress,string> list, bool scanning)
+        {
+            searching = scanning;
+            hosts.Clear();
+            hosts.AddRange(list);
+            if (index >= hosts.Count) index = 0;
+            if (!manual && !running && !privacy) Draw();
+        }
+
+        public void UpdateConnection(string device, Tracking mode, bool active, bool streaming,
+            bool silent, string ip, string hostname, string current, string fault)
+        {
+            tracking.text = mode == Tracking.None ? "Connect glasses  /  Waiting for tracking" :
+                device + (mode == Tracking.Position ? "  /  6DoF" : "  /  3DoF");
+            bool changed = running != active || live != streaming || muted != silent || error != fault || status != current;
+            running = active;
+            live = streaming;
+            if (!live) glassesOnly = false;
+            muted = silent;
+            address = ip;
+            client = hostname;
+            status = current;
+            error = fault;
+            if (!changed) return;
+            manual = false;
+            privacy = false;
+            Draw();
+        }
+
+        void Draw()
+        {
+            input?.Release();
+            brand.color = live ? Color.white : Accent;
+            tracking.color = Sky;
+#if UNITY_EDITOR || AVTL_REPLAY || !UNITY_ANDROID
+            inputStatus = null;
+#endif
+            foreach (Transform child in panel)
+            {
+                child.gameObject.SetActive(false);
+                UnityEngine.Object.Destroy(child.gameObject);
+            }
+            if (privacy)
+            {
+                Label(panel, "About ALVR Beam", 0, -380, 52, Ink, true);
+                Label(panel, "XREAL SDK processes tracking data. ALVR Beam sends head and hand poses to your PC. Paired input sends keyboard text, shortcuts and mouse events only while streaming in the foreground. Pause it in Settings. Use a trusted private network.\n\nFor physical Win shortcuts, enable ALVR Beam - Windows key in Accessibility. This permits key filtering, not screen reading. Keys are not logged.\n\nXREAL Privacy Policy:\nwww.xreal.com/privacy-policy\n\nIndependent client powered by ALVR (MIT).", 0, 10, 27, Muted, false, 620, 636);
+                Button("Back", 418, () => { privacy = false; Draw(); });
+                return;
+            }
+            if (error != null)
+            {
+                Label(panel, "Unable to stream", 0, -340, 50, Ink, true);
+                Label(panel, error, 0, -90, 29, Muted, false, 630, 350);
+                if (address != null) Button("Retry " + address, 190, () => connect(IPAddress.Parse(address)), true);
+                Button("Back to PCs", 324, end);
+                return;
+            }
+            if (running)
+            {
+                if (live)
+                {
+                    if (!glassesOnly) DrawInput();
+                }
+                else
+                {
+                    Label(panel, status, 0, -370, 52, Ink, true);
+                    Label(panel, address, 0, -260, 36, Muted);
+                    Label(panel, client, 0, -90, 46, Accent, true);
+                    Label(panel, "In ALVR Beam Streamer, match this ID and choose Trust & connect.", 0, 50, 29, Muted);
+                    Button("Cancel", 310, end);
+                }
+                return;
+            }
+            if (manual)
+            {
+                Label(panel, "Enter PC address", 0, -380, 52, Ink, true);
+                var field = Card("IPv4", 0, -205, 612, 108);
+                var input = field.gameObject.AddComponent<InputField>();
+                input.textComponent = Label(field.transform, "", 0, 0, 38, Ink, false, 560);
+                // Android's decimal keyboard can reject the second and third IPv4 dots.
+                input.keyboardType = TouchScreenKeyboardType.URL;
+                input.characterLimit = 15;
+                input.text = entered;
+                input.onValueChanged.AddListener(value => entered = value);
+                var hint = Label(panel, "Use the IPv4 address on your PC.", 0, -80, 28, Muted);
+                Button("Connect", 60, () =>
+                {
+                    if (Discovery.TryAddress(entered, out var ip)) connect(ip);
+                    else hint.text = "Enter a valid IPv4 address.";
+                }, true);
+                Button("Back", 190, () => { manual = false; Draw(); });
+                return;
+            }
+            Label(panel, "Connect to your PC", 0, -402, 52, Ink, true);
+            if (hosts.Count == 0)
+            {
+                Label(panel, searching ? "Looking for ALVR Beam Streamer..." : "No PC found. Open ALVR Beam Streamer or enter your PC address.", 0, -150, 32, Muted, false, 580, 230);
+            }
+            else
+            {
+                var host = hosts[index];
+#if AVTL_REPLAY
+                Debug.Log($"[AVTL REPLAY] discovered {host.Key} {Screen.width} {Screen.height}");
+#endif
+                Label(panel, "Available on your network", 0, -310, 28, Muted);
+                Card("PC",0,-173,612,164);
+                Label(panel, host.Value, 0, -205, 36, Ink, true);
+                Label(panel, host.Key.ToString(), 0, -137, 28, Muted);
+                if (hosts.Count > 1) Button("Next PC", -35, () => { index = (index + 1) % hosts.Count; Draw(); });
+                Button("Connect", 82, () => connect(host.Key), true);
+            }
+            Button("Enter IP manually", 210, () => { manual = true; Draw(); }, hosts.Count == 0);
+            Button("Scan again", 340, () => { scan(); }, false, -157, 298);
+            Button("About", 340, () => { privacy = true; Draw(); }, false, 157, 298);
+        }
+    }
+}

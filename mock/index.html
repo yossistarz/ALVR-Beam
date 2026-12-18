@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ALVR Beam · Interactive mock</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="session.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><span data-icon="brand"></span> ALVR <b>Beam</b><small>Interactive mock</small></div>
+    <nav aria-label="Preview">
+      <button data-action="devices"><span data-icon="devices"></span>PC + Beam Pro</button>
+      <button data-action="glasses"><span data-icon="glasses"></span>Glasses view</button>
+      <a href="remote.html"><span data-icon="phone"></span>Remote</a>
+    </nav>
+    <div class="tools">
+      <label><span data-icon="sliders"></span><span>Simulate</span><span data-icon="down"></span>
+        <select id="simulate" aria-label="Simulate a scenario"></select>
+      </label>
+      <button data-action="reset" title="Reset demo" aria-label="Reset demo"><span data-icon="reset"></span></button>
+    </div>
+  </header>
+  <main>
+    <div id="devices">
+      <section class="host" aria-label="Windows PC">
+        <div class="caption"><span data-icon="pc"></span>Windows PC</div>
+        <div class="window">
+          <div class="titlebar"><span data-icon="brand"></span>ALVR Beam Streamer <span class="chrome" aria-hidden="true">─　 □　 ✕</span></div>
+          <div id="pc"></div>
+        </div>
+        <div id="guide" aria-live="polite"></div>
+      </section>
+      <div id="link" aria-hidden="true"></div>
+      <section class="client" aria-label="Beam Pro">
+        <div class="caption"><span data-icon="phone"></span>XREAL Beam Pro</div>
+        <div class="frame">
+          <div class="screen">
+            <div class="statusbar">9:41 <i></i><span data-icon="signal"></span><span data-icon="wifi"></span><span data-icon="battery"></span></div>
+            <div id="phone"></div>
+            <div class="handle"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+    <section id="viewer" aria-label="Simulated glasses view" hidden></section>
+    <footer>Design preview · Simulated devices and stream · No actual PC connection</footer>
+  </main>
+  <dialog id="settings" aria-labelledby="settings-title"></dialog>
+</body>
+</html>

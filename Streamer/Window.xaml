@@ -1,0 +1,65 @@
+<Window x:Class="Avtl.StreamerWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="ALVR Beam Streamer" Width="760" Height="592" MinWidth="610" MinHeight="500"
+    FontFamily="Segoe UI" Background="#191A1E" Foreground="#F6F6F8" WindowStartupLocation="CenterScreen">
+    <Window.Resources>
+        <Style TargetType="Button">
+            <Setter Property="Background" Value="#37383F"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Padding" Value="16,10"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border CornerRadius="8" Padding="{TemplateBinding Padding}" Background="{TemplateBinding Background}">
+                            <ContentPresenter HorizontalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter Property="Opacity" Value=".84"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".5"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+    <DockPanel Margin="26">
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,20">
+            <Button DockPanel.Dock="Right" Content="Start SteamVR" Click="Steam"/>
+            <Button DockPanel.Dock="Right" Margin="0,0,10,0" Content="Open ALVR" Click="Dashboard"/>
+            <TextBlock FontSize="20" FontWeight="Bold" VerticalAlignment="Center"><Run Foreground="#FF6535">ALVR</Run> Beam Streamer</TextBlock>
+        </DockPanel>
+        <Border DockPanel.Dock="Top" CornerRadius="14" Padding="26,22" Margin="0,0,0,20">
+            <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.4">
+                    <GradientStop Color="#26272C" Offset="0"/>
+                    <GradientStop Color="#292530" Offset=".63"/>
+                    <GradientStop Color="#963C23" Offset="1"/>
+                </LinearGradientBrush>
+            </Border.Background>
+            <StackPanel>
+                <TextBlock Name="Service" Text="Checking ALVR" Foreground="#89EBC3" FontWeight="SemiBold"/>
+                <TextBlock Name="Heading" Text="Connecting to ALVR" FontSize="30" FontWeight="SemiBold" Margin="0,6"/>
+                <TextBlock Name="Detail" FontSize="14" Foreground="#DEDEE4" TextWrapping="Wrap"/>
+            </StackPanel>
+        </Border>
+        <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+            <DockPanel Margin="0,0,0,8">
+                <Button Name="Forget" DockPanel.Dock="Right" Content="Unpair input" Click="ForgetInput" Visibility="Collapsed"/>
+                <StackPanel Name="Confirm" DockPanel.Dock="Right" Orientation="Horizontal" Visibility="Collapsed">
+                    <Button Name="DeclinePairing" Content="Decline" Click="RejectInput"/>
+                    <Button Name="ApprovePairing" Content="Codes match · Allow" Background="#DA4215" Margin="8,0,0,0" Click="AllowInput"/>
+                </StackPanel>
+                <TextBlock Name="InputInfo" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="#E3E3EC"/>
+            </DockPanel>
+            <TextBlock Name="Notice" Foreground="#FFAD86" TextWrapping="Wrap"/>
+            <TextBlock Name="Statistics" FontSize="15" Foreground="#89EBC3" Margin="0,5"/>
+            <Separator Background="#37383F"/>
+            <TextBlock Text="HOST DETAILS" Foreground="#BCBCC3" FontWeight="SemiBold" Margin="0,12,0,6"/>
+            <TextBlock Name="Details" TextWrapping="Wrap" FontSize="14"/>
+        </StackPanel>
+        <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Name="Devices"/></ScrollViewer>
+    </DockPanel>
+</Window>

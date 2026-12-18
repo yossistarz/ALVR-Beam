@@ -1,0 +1,53 @@
+diff --git a/alvr/client_core/src/video_decoder/android.rs b/alvr/client_core/src/video_decoder/android.rs
+--- a/alvr/client_core/src/video_decoder/android.rs
++++ b/alvr/client_core/src/video_decoder/android.rs
+@@ -5,3 +5,3 @@
+     parking_lot::{Condvar, Mutex},
+-    warn, RelaxedAtomic, ToAny,
++    RelaxedAtomic, ToAny,
+ };
+@@ -201,16 +201,12 @@
+-    // 2x: keep the target buffering in the middle of the max amount of queuable frames
+-    let available_buffering_frames = (2. * config.max_buffering_frames).ceil() as usize;
+-
+     image_reader.set_image_listener(Box::new({
+         let image_queue = Arc::clone(&image_queue);
+         move |image_reader| {
+             let mut image_queue_lock = image_queue.lock();
+ 
+-            if image_queue_lock.len() > available_buffering_frames {
+-                warn!("Video frame queue overflow!");
+-                image_queue_lock.pop_front();
+-            }
+-
+             match image_reader.acquire_next_image() {
+                 Ok(AcquireResult::Image(image)) => {
++                    // AVTL: never recycle the image still sampled by Unity. Keep only
++                    // the latest waiting frame; the consumer releases the in-flight one.
++                    image_queue_lock.retain(|frame| frame.in_use);
+                     let timestamp = Duration::from_nanos(image.timestamp().unwrap() as u64);
+@@ -226,12 +222,9 @@
+                 Ok(e) => {
+                     error!("ImageReader error: {e:?}");
+-
+-                    image_queue_lock.pop_front();
+                 }
+                 Err(e) => {
+                     error!("ImageReader error: {e}");
+-
+-                    image_queue_lock.clear();
++                    image_queue_lock.retain(|frame| frame.in_use);
+                 }
+             }
+diff --git a/alvr/client_core/src/lib.rs b/alvr/client_core/src/lib.rs
+--- a/alvr/client_core/src/lib.rs
++++ b/alvr/client_core/src/lib.rs
+@@ -405,6 +405,7 @@
+         let mut head_pose = *self.connection_context.last_good_head_pose.read();
+-        for (ts, pose) in &*self.connection_context.head_pose_queue.read() {
++        for (ts, pose) in self.connection_context.head_pose_queue.read().iter().rev() {
+             if *ts == timestamp {
+                 head_pose = *pose;
++                *self.connection_context.last_good_head_pose.write() = *pose;
+                 break;
+             }

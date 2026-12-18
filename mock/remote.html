@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
+  <title>ALVR Beam · Remote preview</title>
+  <link rel="stylesheet" href="remote.css">
+  <script defer src="session.js"></script>
+  <script defer src="app.js"></script>
+  <script defer src="remote.js"></script>
+</head>
+<body>
+  <header>
+    <a class="logo" href="index.html" title="Original connection mock"><span data-icon="brand"></span>ALVR <span>Beam</span></a>
+    <nav aria-label="Preview scenarios">
+      <button data-do="fresh">First setup</button>
+      <button data-do="live">Connected</button>
+      <button data-do="settings">Settings</button>
+    </nav>
+    <div class="meta">Interactive mock <button data-do="reset" aria-label="Reset preview" title="Reset preview"><span data-icon="reset"></span></button></div>
+  </header>
+  <main>
+    <section class="shell" aria-label="Beam Pro">
+      <div class="glass">
+        <div class="system" aria-hidden="true">19:42<i></i><span data-icon="signal"></span><span data-icon="wifi"></span><span data-icon="battery"></span></div>
+        <div id="remote"></div>
+        <div class="home"></div>
+        <div id="sheet"></div>
+      </div>
+    </section>
+    <section id="monitor" aria-label="Windows preview">
+      <div class="caption"><span data-icon="pc"></span> <strong>GAMING-PC</strong><span id="connection"></span></div>
+      <div id="desktop"></div>
+      <div id="guide" aria-live="polite"></div>
+      <div id="devices-preview"></div>
+      <small class="disclaimer">Simulated PC and Android settings. No input leaves this preview.</small>
+    </section>
+  </main>
+</body>
+</html>

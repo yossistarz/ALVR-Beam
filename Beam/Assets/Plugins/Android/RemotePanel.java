@@ -1,0 +1,528 @@
+package com.avtl.beam;
+
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.net.Uri;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.accessibility.AccessibilityManager;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+final class RemotePanel extends LinearLayout {
+    private static final int WHITE = 0xfffafafe, GRAY = 0xffb8bbc7, TILE = 0xff272932;
+    private static final int ORANGE = 0xffff8156, GREEN = 0xff66deb2, NIGHT = 0xff14151b;
+    private static final String[] MODES = {"Beam","Hands","Touchpad","Keyboard"};
+    private static final String[] HEIGHT = {"Low","Eye"}, OVERLAY = {"Auto","Show","Hide"},
+        WARP = {"Rotation","2 m","Off"};
+    private final PcControls pc;
+    private final Activity activity;
+    private final SharedPreferences settings;
+    private final String name;
+    private final boolean supported;
+    private final float scale;
+    private final TextView[] modifiers = new TextView[4];
+    private String tracking, detail = "", page, returnPage;
+    private boolean hands, muted;
+    private int mode, height, overlay, warp, pending = -1;
+    private TextView deviceLabel, trackingLabel, detailLabel, sound;
+    private PhoneKeyboard keyboard;
+    private RemotePad pad;
+
+    RemotePanel(PcControls pc, Activity activity, String name, String tracking,
+                boolean hands, boolean supported, boolean muted, int height, int overlay, int warp) {
+        super(activity);
+        this.pc = pc;
+        this.activity = activity;
+        this.name = name;
+        this.tracking = tracking;
+        this.hands = hands;
+        this.supported = supported;
+        this.muted = muted;
+        this.height = height;
+        this.overlay = overlay;
+        this.warp = warp;
+        mode = hands ? 1 : 0;
+        scale = getResources().getDisplayMetrics().density;
+        settings = activity.getSharedPreferences("remote",0);
+        page = settings.getBoolean("setup",false) ? "remote" : "setup";
+        setOrientation(VERTICAL);
+        setClickable(true);
+        setBackgroundColor(NIGHT);
+        setPadding(dp(16),dp(14),dp(16),dp(14));
+    }
+
+    private int dp(int n) { return Math.round(n * scale); }
+
+    static GradientDrawable round(int color, int radius, float scale) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(color);
+        shape.setCornerRadius(scale * radius);
+        shape.setStroke(1,0x18ffffff);
+        return shape;
+    }
+
+    private void surface(View v, int color, int radius) {
+        v.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x29ffffff),
+            round(color,radius,scale),null));
+    }
+
+    private <T extends View> T add(LinearLayout parent, T view, int size, int gap) {
+        boolean row = parent.getOrientation() == HORIZONTAL;
+        int pixels = size < 0 ? LayoutParams.WRAP_CONTENT : dp(size);
+        LayoutParams p = new LayoutParams(row ? pixels : -1, row ? -1 : pixels, size == 0 ? 1 : 0);
+        if (row) p.leftMargin = dp(gap);
+        else p.topMargin = dp(gap);
+        parent.addView(view,p);
+        return view;
+    }
+
+    private LinearLayout line(LinearLayout parent, int size, int gap) {
+        LinearLayout bar = add(parent,new LinearLayout(activity),size,gap);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        return bar;
+    }
+
+    private TextView text(LinearLayout parent, String label, int size, int color, int height, int gap) {
+        TextView v = add(parent,new TextView(activity),height,gap);
+        v.setText(label);
+        v.setTextSize(size);
+        v.setTextColor(color);
+        v.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        v.setIncludeFontPadding(false);
+        return v;
+    }
+
+    private TextView button(LinearLayout parent, String title, int height, int gap, Runnable click) {
+        TextView v = text(parent,title,14,WHITE,height,gap);
+        v.setGravity(Gravity.CENTER);
+        v.setTypeface(Typeface.DEFAULT_BOLD);
+        surface(v,TILE,14);
+        v.setOnClickListener(view -> click.run());
+        return v;
+    }
+
+    private void primary(String title, Runnable click) {
+        TextView v = button(this,title,52,14,click);
+        surface(v,0xffff703e,16);
+        v.setTextColor(0xff231407);
+    }
+
+    private LinearLayout scroll() {
+        ScrollView scroll = add(this,new ScrollView(activity),0,0);
+        LinearLayout content = new LinearLayout(activity);
+        content.setOrientation(VERTICAL);
+        content.setPadding(0,0,0,dp(12));
+        scroll.addView(content,new ScrollView.LayoutParams(-1,-2));
+        return content;
+    }
+
+    private void row(LinearLayout parent, String title, String detail, String state, boolean on, Runnable click) {
+        LinearLayout bar = line(parent,68,6);
+        surface(bar,TILE,15);
+        bar.setPadding(dp(14),0,dp(12),0);
+        LinearLayout labels = add(bar,new LinearLayout(activity),0,0);
+        labels.setOrientation(VERTICAL);
+        labels.setGravity(Gravity.CENTER_VERTICAL);
+        text(labels,title,15,WHITE,-1,0).setTypeface(Typeface.DEFAULT_BOLD);
+        TextView subtitle = text(labels,detail,12,GRAY,-1,3);
+        if (title.equals("Bluetooth devices")) deviceLabel = subtitle;
+        text(bar,state+"  ›",13,on ? GREEN : ORANGE,-1,6);
+        bar.setOnClickListener(v -> click.run());
+    }
+
+    private void go(String target) {
+        page = target;
+        drawPage();
+    }
+
+    void update(String tracking, String detail, boolean hands, boolean muted) {
+        this.tracking = tracking;
+        this.detail = detail;
+        this.muted = muted;
+        if (trackingLabel != null) trackingLabel.setText(tracking);
+        if (detailLabel != null && mode < 2) detailLabel.setText(detail);
+        if (sound != null) sound.setText(muted ? "Unmute" : "Mute");
+        if (this.hands != hands) {
+            this.hands = hands;
+            if (mode < 2) {
+                mode = hands ? 1 : 0;
+                drawPage();
+            }
+        }
+    }
+
+    void devicesChanged() {
+        if (deviceLabel != null) deviceLabel.setText(pc.peripherals());
+    }
+
+    void switchFailed(boolean active) {
+        hands = active;
+        mode = active ? 1 : 0;
+        drawPage();
+        Toast.makeText(activity,"XREAL could not switch input mode.",Toast.LENGTH_LONG).show();
+    }
+
+    void inputChanged() {
+        if (pc.connected() && page.equals("pair")) {
+            page = returnPage;
+            if (pending >= 0) mode = pending;
+            pending = -1;
+        }
+        if (!pc.connected() && mode >= 2) mode = hands ? 1 : 0;
+        drawPage();
+    }
+
+    void dismissKeyboard() {
+        if (keyboard == null) return;
+        keyboard.dismiss();
+        keyboard = null;
+    }
+
+    void drawPage() {
+        dismissKeyboard();
+        if (pad != null) pad.cancel();
+        pad = null;
+        deviceLabel = trackingLabel = detailLabel = sound = null;
+        removeAllViews();
+        switch (page) {
+            case "remote": remote(); break;
+            case "settings": case "setup": settingsPage(); break;
+            case "pair": pairPage(); break;
+            case "access": case "glasses": case "bluetooth": permissionPage(); break;
+            case "end":
+                title("End stream?");
+                text(this,"Your PC input pairing and display preferences will be remembered.",15,GRAY,0,12);
+                primary("End stream",() -> pc.action("end"));
+                button(this,"Cancel",48,10,() -> go("remote"));
+                break;
+            case "height": choices("Pointer height",HEIGHT,height); break;
+            case "overlay": choices("Local overlay",OVERLAY,overlay); break;
+            case "warp": choices("Stabilization",WARP,warp); break;
+        }
+    }
+
+    private void title(String label) {
+        text(this,label,26,WHITE,-1,8).setTypeface(Typeface.DEFAULT_BOLD);
+    }
+
+    private boolean accessibility() {
+        AccessibilityManager manager = activity.getSystemService(AccessibilityManager.class);
+        for (AccessibilityServiceInfo service : manager.getEnabledAccessibilityServiceList(
+                AccessibilityServiceInfo.FEEDBACK_ALL_MASK)) {
+            if (WinKeyService.class.getName().equals(service.getResolveInfo().serviceInfo.name)) return true;
+        }
+        return false;
+    }
+
+    private void settingsPage() {
+        boolean first = page.equals("setup");
+        title(first ? "Set up your remote" : "Settings");
+        if (first) text(this,"Streaming is ready. These extras are optional and can be changed anytime.",14,GRAY,-1,10);
+        LinearLayout list = scroll();
+        text(list,"PC CONTROL",12,GRAY,-1,22);
+        String state = pc.connected() ? "On" : pc.busy() ? "Connecting" : pc.needsReset() ? "Reset" :
+            pc.paired() ? "Resume" : "Pair";
+        row(list,"Keyboard & mouse","Send input to "+name,state,pc.connected(),() -> pair(-1));
+        row(list,"Bluetooth devices",pc.peripherals(),"Manage",false,() -> permission("bluetooth"));
+        if (first) text(list,"No accessories? Pair PC input to use the phone keyboard and touchpad.",13,GRAY,-1,10);
+        text(list,"ANDROID PERMISSIONS",12,GRAY,-1,22);
+        boolean glasses = Settings.canDrawOverlays(activity), win = accessibility();
+        row(list,"Keep glasses on","Display over other apps",glasses ? "On" : "Set up",glasses,() -> permission("glasses"));
+        row(list,"Windows key","Accessibility",win ? "On" : "Set up",win,() -> permission("access"));
+        if (!first) {
+            text(list,"GLASSES",12,GRAY,-1,22);
+            row(list,"Pointer height","Beam controller",HEIGHT[height],false,() -> go("height"));
+            row(list,"Local overlay","Dots and hand outlines",OVERLAY[overlay],false,() -> go("overlay"));
+            row(list,"Stabilization","Reprojection mode",WARP[warp],false,() -> go("warp"));
+        }
+        primary(first ? "Open remote" : "Back to remote",() -> {
+            settings.edit().putBoolean("setup",true).apply();
+            go("remote");
+        });
+    }
+
+    private void choices(String title, String[] options, int selected) {
+        title(title);
+        LinearLayout list = scroll();
+        for (int i = 0; i < options.length; i++) {
+            int value = i;
+            TextView choice = button(list,options[i]+(selected == i ? "   ✓" : ""),54,10,() -> {
+                pc.action(page+value);
+                if (page.equals("height")) height = value;
+                if (page.equals("overlay")) overlay = value;
+                if (page.equals("warp")) warp = value;
+                go("settings");
+            });
+            if (selected == i) choice.setTextColor(ORANGE);
+        }
+        button(this,"Back",48,10,() -> go("settings"));
+    }
+
+    private void permission(String target) {
+        returnPage = page;
+        go(target);
+    }
+
+    private void permissionPage() {
+        boolean win = page.equals("access"), bt = page.equals("bluetooth");
+        title(bt ? "Bluetooth devices" : win ? "Windows key" : "Keep glasses on");
+        LinearLayout list = scroll();
+        String message = bt ? "Put the keyboard or mouse in pairing mode. In Bluetooth settings, choose Pair new device, then select it. Return here when done."
+            : win ? "Choose ALVR Beam - Windows key in Android Accessibility. This allows the service to observe key events. It filters Windows shortcuts only while the paired stream is in focus. It does not read the screen or save keystrokes."
+            : "Allow ALVR Beam to display over other apps so your glasses can keep streaming while you use the phone. PC input pauses when you leave ALVR Beam.";
+        text(list,message,16,GRAY,-1,24);
+        boolean on = win ? accessibility() : !bt && Settings.canDrawOverlays(activity);
+        TextView state = text(list,bt ? pc.peripherals() : on ? "Enabled" : "Not enabled",15,on ? GREEN : ORANGE,-1,22);
+        if (bt) deviceLabel = state;
+        primary(bt ? "Open Bluetooth" : win ? "Open Accessibility" : "Open display permission",() -> {
+            Intent intent = new Intent(bt ? Settings.ACTION_BLUETOOTH_SETTINGS :
+                win ? Settings.ACTION_ACCESSIBILITY_SETTINGS : Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
+            if (!win && !bt) intent.setData(Uri.parse("package:"+activity.getPackageName()));
+            try { activity.startActivity(intent); }
+            catch (ActivityNotFoundException | SecurityException e) {
+                Toast.makeText(activity,"Open this permission manually in Android Settings.",Toast.LENGTH_LONG).show();
+            }
+        });
+        button(this,"Done",48,10,() -> go(returnPage));
+    }
+
+    private void pair(int next) {
+        returnPage = page;
+        pending = next;
+        page = "pair";
+        if (!pc.busy() && !pc.connected() && !pc.paired() && !pc.needsReset()) pc.toggle();
+        drawPage();
+    }
+
+    private void pairPage() {
+        boolean on = pc.connected();
+        title(on ? "Keyboard & mouse" : "Pair PC input");
+        LinearLayout list = scroll();
+        text(list,name,18,WHITE,-1,22);
+        String code = pc.code();
+        if (on) {
+            text(list,"Paired. Physical devices and phone controls work while this stream is in focus. To forget the pairing, select Unpair input in ALVR Beam Streamer on your PC.",15,GRAY,-1,16);
+            primary("Pause PC input",() -> { pc.toggle(); go(returnPage); });
+        } else if (pc.busy()) {
+            if (code == null) text(list,"Connecting to ALVR Beam Streamer...",15,GRAY,-1,16);
+            else {
+                text(list,"Check that this code matches ALVR Beam Streamer. Confirm on both devices.",15,GRAY,-1,16);
+                TextView digits = text(list,code.substring(0,4)+" "+code.substring(4,8)+" "+code.substring(8),24,WHITE,72,24);
+                digits.setTypeface(Typeface.MONOSPACE,Typeface.BOLD);
+                digits.setGravity(Gravity.CENTER);
+                digits.setBackground(round(0xff090a0e,14,scale));
+                if (pc.confirmed()) text(list,"Beam confirmed. Choose Allow on the PC.",15,GREEN,-1,18);
+                else primary("Codes match",() -> { pc.confirm(code); drawPage(); });
+            }
+        } else {
+            text(list,pc.status().replace('\n',' '),15,GRAY,-1,16);
+            if (!pc.paired()) text(list,"Make sure ALVR Beam Streamer is running. If it remembers a different device, unpair it on the PC first.",14,GRAY,-1,16);
+            primary(pc.needsReset() ? "Reset local pairing" : pc.paired() ? "Resume PC input" : "Pair again",
+                () -> { pc.toggle(); drawPage(); });
+        }
+        button(this,on ? "Done" : "Cancel",48,10,() -> {
+            if (pc.busy()) pc.toggle();
+            pending = -1;
+            go(returnPage);
+        });
+    }
+
+    private void select(int next) {
+        if (keyboard != null) keyboard.finishTyping();
+        if (next >= 2 && !pc.connected()) { pair(next); return; }
+        if (next < 2 && hands != (next == 1)) pc.action(next == 1 ? "hands" : "beam");
+        mode = next;
+        drawPage();
+    }
+
+    private void remote() {
+        LinearLayout bar = line(this,48,0);
+        LinearLayout label = add(bar,new LinearLayout(activity),0,0);
+        label.setOrientation(VERTICAL);
+        label.setGravity(Gravity.CENTER_VERTICAL);
+        TextView host = text(label,"●  "+name,17,WHITE,-1,0);
+        host.setSingleLine();
+        host.setTypeface(Typeface.DEFAULT_BOLD);
+        trackingLabel = text(label,tracking,12,GRAY,-1,3);
+        boolean missing = !pc.connected() || !accessibility() || !Settings.canDrawOverlays(activity);
+        TextView gear = button(bar,"",48,6,() -> go("settings"));
+        gear.setCompoundDrawables(null,glyph(4,missing ? ORANGE : WHITE),null,null);
+        gear.setPadding(0,dp(12),0,0);
+        gear.setContentDescription("Settings");
+        TextView end = button(bar,"",48,8,() -> go("end"));
+        end.setCompoundDrawables(null,glyph(5,0xffff9483),null,null);
+        end.setPadding(0,dp(12),0,0);
+        end.setContentDescription("End stream");
+        LinearLayout tabs = line(this,72,16);
+        tabs.setBackground(round(0xff0c0d12,18,scale));
+        tabs.setPadding(dp(4),dp(4),dp(4),dp(4));
+        for (int i = 0; i < MODES.length; i++) {
+            int id = i, color = mode == i ? ORANGE : GRAY;
+            TextView tab = button(tabs,MODES[i],0,0,() -> select(id));
+            tab.setTextSize(12);
+            tab.setTextColor(color);
+            tab.setCompoundDrawablePadding(dp(4));
+            tab.setCompoundDrawables(null,glyph(i,color),null,null);
+            surface(tab,mode == i ? 0xff39251f : 0x00000000,14);
+            tab.setSelected(i == mode);
+            if (i == 1 && !supported) { tab.setEnabled(false); tab.setAlpha(.35f); }
+        }
+        if (mode == 3) {
+            keyboardPage();
+            return;
+        }
+        detailLabel = text(this,mode == 2 ? "Hold to drag  ·  Two fingers to scroll" : detail,13,GRAY,32,5);
+        detailLabel.setGravity(Gravity.CENTER);
+        pad = add(this,new RemotePad(pc,mode),0,4);
+        if (mode == 2) {
+            LinearLayout clicks = line(this,54,8);
+            button(clicks,"Left click",0,0,() -> click(-5));
+            button(clicks,"Right click",0,10,() -> click(-6));
+        }
+        LinearLayout quick = line(this,66,16);
+        TextView center = button(quick,"Recenter",0,0,() -> pc.action("center"));
+        TextView steam = button(quick,"SteamVR",0,8,() -> pc.action("steam"));
+        sound = button(quick,muted ? "Unmute" : "Mute",0,8,() -> pc.action("mute"));
+        center.setCompoundDrawables(null,glyph(6,WHITE),null,null);
+        steam.setCompoundDrawables(null,glyph(7,WHITE),null,null);
+        sound.setCompoundDrawables(null,glyph(8,WHITE),null,null);
+    }
+
+    private void click(int code) {
+        pc.send(code,1);
+        pc.send(code,0);
+    }
+
+    private void keyboardPage() {
+        LinearLayout bar = line(this,44,10);
+        text(bar,"Type on PC",16,WHITE,0,0);
+        button(bar,"Done",76,8,() -> select(2));
+        keyboard = add(this,new PhoneKeyboard(pc,this::updateModifiers),0,10);
+        keyboard.setBackground(round(0xff22242d,16,scale));
+        keyboard.setPadding(dp(14),dp(12),dp(14),dp(12));
+        text(this,"Tap a modifier, then a key. Hold Win for Start.",12,GRAY,-1,8);
+        LinearLayout strip = line(this,48,10);
+        String[] keys = {"Esc","Tab","Ctrl","Shift","Alt","Win","Enter"};
+        for (int i = 0; i < keys.length; i++) {
+            int index = i;
+            TextView key = button(strip,keys[i],0,i == 0 ? 0 : 3,() -> {
+                if (index == 0) keyboard.special(KeyEvent.KEYCODE_ESCAPE);
+                else if (index == 1) keyboard.special(KeyEvent.KEYCODE_TAB);
+                else if (index == 6) keyboard.special(KeyEvent.KEYCODE_ENTER);
+                else keyboard.modifier(index-2);
+            });
+            key.setTextSize(12);
+            if (i >= 2 && i <= 5) modifiers[i-2] = key;
+            if (i == 5) key.setOnLongClickListener(v -> {
+                keyboard.special(KeyEvent.KEYCODE_META_LEFT);
+                return true;
+            });
+        }
+        keyboard.show();
+    }
+
+    private void updateModifiers() {
+        for (int i = 0; i < modifiers.length; i++) {
+            boolean active = keyboard.input.selected(i);
+            modifiers[i].setSelected(active);
+            modifiers[i].setTextColor(active ? ORANGE : WHITE);
+            surface(modifiers[i],active ? 0xff462820 : TILE,12);
+        }
+    }
+
+    private Drawable glyph(int id, int color) {
+        Drawable d = new Drawable() {
+            @Override public void draw(Canvas canvas) {
+                canvas.save();
+                canvas.translate(getBounds().exactCenterX(),getBounds().exactCenterY());
+                canvas.scale(scale,scale);
+                symbol(canvas,id,color);
+                canvas.restore();
+            }
+            @Override public void setAlpha(int alpha) {}
+            @Override public void setColorFilter(ColorFilter filter) {}
+            @Override @SuppressWarnings("deprecation") public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+        };
+        d.setBounds(0,0,dp(24),dp(24));
+        return d;
+    }
+
+    static void symbol(Canvas canvas, int id, int color) {
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(color);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeWidth(1.65f);
+        if (id == 0) {
+            Path path = new Path();
+            path.moveTo(-7,-9); path.lineTo(8,1); path.lineTo(1,2); path.lineTo(-2,9); path.close();
+            canvas.drawPath(path,p);
+        } else if (id == 1) {
+            Path path = new Path();
+            path.moveTo(-5,1); path.lineTo(-5,-6); path.quadTo(-3.5f,-10,-2,-6); path.lineTo(-2,-1);
+            path.lineTo(-2,-9); path.quadTo(0,-12,1,-9); path.lineTo(1,-1);
+            path.lineTo(1,-7); path.quadTo(3,-10,4,-7); path.lineTo(4,0);
+            path.lineTo(4,-4); path.quadTo(7,-7,7,-3); path.lineTo(7,4);
+            path.quadTo(4,14,-5,7); path.lineTo(-10,0); path.quadTo(-9,-3,-5,1);
+            canvas.drawPath(path,p);
+        } else if (id == 4) {
+            canvas.drawCircle(0,0,3,p);
+            canvas.drawCircle(0,0,8,p);
+            for (int i=0; i<8; i++) {
+                canvas.drawLine(0,8,0,10,p);
+                canvas.rotate(45);
+            }
+        } else if (id == 5) {
+            canvas.drawArc(-8,-8,8,8,-52,284,false,p);
+            canvas.drawLine(0,-10,0,0,p);
+        } else if (id == 6) {
+            canvas.drawCircle(0,0,7,p);
+            for (int i=0; i<4; i++) {
+                canvas.drawLine(0,4,0,10,p);
+                canvas.rotate(90);
+            }
+        } else if (id == 7) {
+            canvas.drawCircle(4,-4,5,p);
+            canvas.drawCircle(4,-4,2,p);
+            canvas.drawCircle(-4,5,3.5f,p);
+            canvas.drawLines(new float[]{-10,2,-4,5, -5,1,-1,-5, -1,7,7,0},p);
+        } else if (id == 8) {
+            Path path = new Path();
+            path.moveTo(-9,-3); path.lineTo(-5,-3); path.lineTo(0,-7); path.lineTo(0,7);
+            path.lineTo(-5,3); path.lineTo(-9,3); path.close();
+            canvas.drawPath(path,p);
+            canvas.drawArc(-5,-5,5,5,-45,90,false,p);
+            canvas.drawArc(-9,-9,9,9,-45,90,false,p);
+        } else {
+            canvas.drawRoundRect(-10,-7,10,7,2,2,p);
+            if (id == 2) {
+                canvas.drawLine(-10,2,10,2,p);
+                canvas.drawLine(0,2,0,7,p);
+            } else {
+                for (int x=-6; x<=6; x+=3) {
+                    canvas.drawPoint(x,-3,p);
+                    canvas.drawPoint(x,0,p);
+                }
+                canvas.drawLine(-4,4,4,4,p);
+            }
+        }
+    }
+}

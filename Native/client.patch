@@ -1,0 +1,82 @@
+diff --git a/alvr/client_core/src/sockets.rs b/alvr/client_core/src/sockets.rs
+--- a/alvr/client_core/src/sockets.rs
++++ b/alvr/client_core/src/sockets.rs
+@@ -3,3 +3,16 @@
+ use std::net::{Ipv4Addr, UdpSocket};
++use std::sync::atomic::{AtomicU32, Ordering};
++
++static HOST: AtomicU32 = AtomicU32::new(0);
++
++#[no_mangle]
++pub extern "C" fn avtl_select_host(address: u32) {
++    HOST.store(address, Ordering::Release);
++}
++
++pub fn selected_host() -> Ipv4Addr {
++    Ipv4Addr::from(HOST.load(Ordering::Acquire))
++}
+ 
+ pub struct AnnouncerSocket {
+@@ -23,3 +36,3 @@
+         self.socket
+-            .send_to(&self.packet, (Ipv4Addr::BROADCAST, CONTROL_PORT))?;
++            .send_to(&self.packet, (selected_host(), CONTROL_PORT))?;
+ 
+diff --git a/alvr/client_core/src/connection.rs b/alvr/client_core/src/connection.rs
+--- a/alvr/client_core/src/connection.rs
++++ b/alvr/client_core/src/connection.rs
+@@ -165,3 +165,6 @@
+                 PeerType::Server(&listener_socket),
+             ) {
++                if pair.1 != std::net::IpAddr::V4(crate::sockets::selected_host()) {
++                    continue;
++                }
+                 set_hud_message(&event_queue, SUCCESS_CONNECT_MESSAGE);
+@@ -191,6 +194,3 @@
+-    let microphone_sample_rate = AudioDevice::new_input(None)
+-        .to_con()?
+-        .input_sample_rate()
+-        .to_con()?;
++    let microphone_sample_rate = 48000;
+ 
+     dbg_connection!("connection_pipeline: Send stream capabilities");
+@@ -200,3 +200,3 @@
+-            display_name: alvr_system_info::platform().to_string(),
++            display_name: "ALVR Beam".to_owned(),
+             server_ip,
+             streaming_capabilities: Some(
+@@ -231,2 +231,3 @@
+-    let settings = stream_config.settings;
++    let mut settings = stream_config.settings;
++    settings.audio.microphone = Switch::Disabled;
+     let negotiated_config = stream_config.negotiated_config;
+diff --git a/alvr/client_core/src/audio.rs b/alvr/client_core/src/audio.rs
+--- a/alvr/client_core/src/audio.rs
++++ b/alvr/client_core/src/audio.rs
+@@ -19,2 +19,9 @@
++static MUTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++#[no_mangle]
++pub extern "C" fn avtl_mute(mute: bool) {
++    MUTED.store(mute, std::sync::atomic::Ordering::Relaxed);
++}
++
+ const INPUT_SAMPLES_MAX_BUFFER_COUNT: usize = 20;
+ const INPUT_RECV_TIMEOUT: Duration = Duration::from_millis(20);
+@@ -143,3 +150,7 @@
+-                out_frames.copy_from_slice(&samples);
++                if MUTED.load(std::sync::atomic::Ordering::Relaxed) {
++                    out_frames.fill(0.0);
++                } else {
++                    out_frames.copy_from_slice(&samples);
++                }
+ 
+                 AudioCallbackResult::Continue
+diff --git a/alvr/client_core/src/lib.rs b/alvr/client_core/src/lib.rs
+--- a/alvr/client_core/src/lib.rs
++++ b/alvr/client_core/src/lib.rs
+@@ -130,4 +130,2 @@
+-            dbg_client_core!("Getting permissions");
+-            alvr_system_info::try_get_permission(alvr_system_info::MICROPHONE_PERMISSION);
+             alvr_system_info::set_wifi_lock(true);
+         }
