@@ -43,6 +43,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     private final String host;
     private final AtomicFile pairing;
     private final ConcurrentLinkedQueue<String> actions = new ConcurrentLinkedQueue<>();
+    private volatile long stick;
     private final RemotePanel panel;
     private volatile String status = "Pair PC input";
     private volatile Link link;
@@ -58,7 +59,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     private final MouseBatch.Pulses pulses = new MouseBatch.Pulses();
 
     private PcControls(Activity activity, String host, String name, String tracking,
-                       boolean hands, boolean supported, boolean muted, int height, int overlay, int warp) {
+                       boolean hands, boolean supported, boolean muted, int height, int overlay, int warp, int targets) {
         super(activity);
         this.activity = activity;
         this.host = host;
@@ -69,7 +70,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
         prediction = remote.getInt("prediction",MouseBatch.STRONG);
         eager = remote.getBoolean("eager",true);
         if (!enabled) status = "PC input: Off";
-        panel = new RemotePanel(this, activity, name, tracking, hands, supported, muted, height, overlay, warp);
+        panel = new RemotePanel(this, activity, name, tracking, hands, supported, muted, height, overlay, warp, targets);
         addView(panel, new LayoutParams(-1, -1));
         setOnApplyWindowInsetsListener((view, insets) -> {
             if (android.os.Build.VERSION.SDK_INT >= 30) {
@@ -82,10 +83,10 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     }
 
     public static void open(Activity activity, String host, String name, String tracking,
-                            boolean hands, boolean supported, boolean muted, int height, int overlay, int warp) {
+                            boolean hands, boolean supported, boolean muted, int height, int overlay, int warp, int targets) {
         activity.runOnUiThread(() -> {
             if (current != null) current.detach();
-            current = new PcControls(activity, host, name, tracking, hands, supported, muted, height, overlay, warp);
+            current = new PcControls(activity, host, name, tracking, hands, supported, muted, height, overlay, warp, targets);
             activity.addContentView(current, new ViewGroup.LayoutParams(-1, -1));
             current.panel.drawPage();
             current.requestApplyInsets();
@@ -98,15 +99,27 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
         return view == null ? null : view.actions.poll();
     }
 
+    public static long readPad() {
+        PcControls view = current;
+        if (view == null) return 0;
+        return view.panel.desktopMode() ? -1 : view.stick;
+    }
+
+    void setStick(long value) {
+        if (value == 0 || (current == this && !background && hasWindowFocus())) stick = value;
+    }
+
     void action(String command) {
         if (current == this && !background) actions.offer(command);
     }
 
-    public static void update(String tracking, String detail, boolean hands, boolean muted, int checks, int frames) {
+    public static void update(String tracking, String detail, boolean hands, boolean muted, int checks, int frames,
+                              int left, int right, int depth, int step, int best, String results) {
         PcControls view = current;
         if (view == null) return;
         view.activity.runOnUiThread(() -> {
-            if (current == view) view.panel.update(tracking, detail, hands, muted, checks, frames);
+            if (current == view) view.panel.update(tracking, detail, hands, muted, checks, frames,
+                left, right, depth, step, best, results);
         });
     }
 
@@ -124,6 +137,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
             if (view != current) return;
             view.background = active;
             if (active) {
+                view.panel.cancelPad();
                 view.actions.clear();
                 view.stopLink("PC input: Paused");
             } else {
@@ -294,7 +308,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
             post(retry);
             panel.inputChanged();
         } else {
-            action("up");
+            panel.cancelPad();
             if (link != null) stopLink("PC input: Paused");
         }
     }

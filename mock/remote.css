@@ -87,6 +87,7 @@ main {
 .target svg { width:50%; height:50%; stroke-width:1.65 }
 .target .pointer { fill:white; transform:rotate(-8deg) }
 .trigger:active .target { transform:scale(.91); box-shadow:0 0 60px #ff67234d }
+.center-beam { background:var(--panel); color:var(--orange); padding:14px; border-radius:16px }
 .quick { padding:0 0 3px; gap:10px }
 .quick button { padding:15px 0; background:var(--panel); color:#eef0f5; gap:7px; font-size:13px }
 .track { gap:0; background:var(--panel) }

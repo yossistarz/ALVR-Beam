@@ -29,27 +29,42 @@ namespace Avtl
             renderer.enabled = false;
         }
 
-        public void Update(BeamInput input, Vector3 center, Quaternion rotation)
+        public void Update(BeamInput input, Vector3 center, Quaternion rotation, bool showTargets = true)
         {
             vertices.Clear();
             colors.Clear();
             triangles.Clear();
             var inverse = Quaternion.Inverse(rotation);
-            if (!input.Hands && input.RightAim != null)
+            if (input.Calibration != null)
+            {
+                if (!input.Calibration.Done)
+                {
+                    var target = inverse * (input.Calibration.Target - center);
+                    float r = target.z * .018f;
+                    Disc(target, r, Active);
+                    Disc(target, r * .73f, new Color32(15,16,22,255));
+                    Disc(target, r * .24f, White);
+                }
+            }
+            else if (showTargets && !input.Hands && input.RightAim != null)
             {
                 var tip = inverse * (input.BeamRay.rotation * Vector3.forward) * 2f;
                 Disc(tip, input.Pressed(1) ? .016f : .009f, input.Pressed(1) ? Active : White);
             }
-            if (input.Hands)
+            else if (input.Hands)
             {
                 for (int side = 0; side < 2; side++)
                 {
                     var joints = side == 0 ? input.Left : input.Right;
                     if (joints == null) continue;
                     Outline(joints, center, inverse);
+                    if (!showTargets) continue;
                     var ray = input.HandRay(side);
-                    var tip = inverse * (ray.position + ray.rotation * Vector3.forward * 2f - center);
-                    Disc(tip, input.Pressed(side) ? .016f : .009f, input.Pressed(side) ? Active : White);
+                    var start = inverse * (ray.position - center);
+                    var direction = inverse * (ray.rotation * Vector3.forward);
+                    if (direction.z <= .001f || start.z >= input.DotDepth) continue;
+                    var tip = start + direction * ((input.DotDepth - start.z) / direction.z);
+                    Disc(tip, tip.z * (input.Pressed(side) ? .008f : .0045f), input.Pressed(side) ? Active : White);
                 }
             }
             renderer.enabled = vertices.Count != 0;

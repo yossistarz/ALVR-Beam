@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Collections.Generic;
 using Unity.XR.XREAL;
 using UnityEngine;
 using UnityEngine.XR;
@@ -66,15 +67,25 @@ namespace Avtl
     {
         [DllImport("avtl")] static extern void avtl_trigger(int hand, int pressed);
         [DllImport("avtl")] static extern void avtl_dashboard(int pressed);
+        [DllImport("avtl")] static extern void avtl_stick(float x, float y, int touched);
         readonly DevicePose[] leftAim = new DevicePose[1], rightAim = new DevicePose[1];
         readonly Vector3[] pinch = new Vector3[2];
         readonly Pose[] handRays = new Pose[2];
+        readonly HandAim[] aim = { new HandAim(), new HandAim() };
+        readonly bool[] waitForOpen = new bool[2];
+        readonly InputDevice[] handDevices = new InputDevice[2];
+        readonly List<InputDevice> candidates = new List<InputDevice>();
+        readonly float[] nextLookup = new float[2];
+        static readonly InputFeatureUsage<Vector3> PointerPosition = new InputFeatureUsage<Vector3>("pointerPosition");
+        static readonly InputFeatureUsage<Quaternion> PointerRotation = new InputFeatureUsage<Quaternion>("pointerRotation");
         readonly Pose[] rawJoints = new Pose[26];
         readonly DevicePose[] left = new DevicePose[26], right = new DevicePose[26];
         readonly bool[] pressed = new bool[2];
         readonly Trigger touch = new Trigger();
         readonly System.Action<int, int> sendTrigger = avtl_trigger;
+        readonly System.Action<float,float,int> sendStick = avtl_stick;
         readonly XRHandSubsystem hands;
+        public bool DesktopMode { get; private set; }
         public bool Hands { get; private set; }
         public bool LowPointer { get; set; } = true;
         public bool SupportsHands { get; }
@@ -85,6 +96,8 @@ namespace Avtl
         public DevicePose[] Right { get; private set; }
         public string Status { get; private set; }
         Quaternion pointerBase;
+        bool waitForStickRelease;
+        long stick, sentStick;
         bool centerPointer = true;
         bool menu;
         float menuStart = -1;
@@ -92,7 +105,44 @@ namespace Avtl
         public bool Pressed(int side) => pressed[side];
         public Vector3 PinchPoint(int side) => pinch[side];
         public Pose HandRay(int side) => handRays[side];
-        public void CenterPointer() => centerPointer = true;
+        public HandCalibration Calibration { get; private set; }
+        public HandMethod Method(int side) => aim[side].Method;
+        public float DotDepth { get; set; } = 2;
+
+        public void SelectAim(int side, HandMethod method, Vector2 offset)
+        {
+            aim[side].Select(method,offset);
+        }
+
+        public bool Calibrate(int side)
+        {
+            if (DesktopMode || !SupportsHands || (!Hands && !Switch())) return false;
+            Release();
+            Calibration = new HandCalibration(side);
+            return true;
+        }
+
+        public void EndCalibration()
+        {
+            if (Calibration == null) return;
+            Calibration = null;
+            Release();
+            // The last calibration pinch must never become a SteamVR click.
+            waitForOpen[0] = waitForOpen[1] = true;
+        }
+
+        void ResetRays()
+        {
+            aim[0].Clear();
+            aim[1].Clear();
+            Calibration?.Lost();
+        }
+
+        public void CenterPointer()
+        {
+            centerPointer = true;
+            ResetRays();
+        }
 
         public BeamInput()
         {
@@ -104,6 +154,7 @@ namespace Avtl
 
         public bool Switch()
         {
+            EndCalibration();
             Release();
             var target = Hands ? InputSource.Controller : InputSource.Hands;
 #if !AVTL_REPLAY
@@ -118,6 +169,10 @@ namespace Avtl
 
         public void Release()
         {
+            ResetRays();
+            waitForStickRelease |= stick != 0;
+            stick = 0;
+            SendStick(0);
             touch.Sample(false, 0);
             if (menu) avtl_dashboard(0);
             menu = false;
@@ -128,7 +183,7 @@ namespace Avtl
 
         public void Dashboard()
         {
-            if (!MenuPending) menuStart = Time.realtimeSinceStartup;
+            if (!DesktopMode && Calibration == null && !MenuPending) menuStart = Time.realtimeSinceStartup;
         }
 
         public void AfterTracking()
@@ -150,7 +205,31 @@ namespace Avtl
 
         public void Touch(bool down)
         {
-            if (!Hands) Trigger(1, touch.Update(down, RightAim != null, Time.realtimeSinceStartup));
+            if (Hands || DesktopMode) return;
+            Trigger(1, touch.Update(down, RightAim != null, Time.realtimeSinceStartup));
+        }
+
+        public void ReadPad(long state)
+        {
+            // Negative means the phone is controlling the PC, not a VR device.
+            if (DesktopMode != (state < 0))
+            {
+                EndCalibration();
+                Release();
+                LeftAim = RightAim = Left = Right = null;
+                DesktopMode = state < 0;
+                if (Hands) waitForOpen[0] = waitForOpen[1] = true;
+            }
+            if (state <= 0 || Hands) waitForStickRelease = false;
+            stick = Hands || DesktopMode || waitForStickRelease ? 0 : state;
+        }
+
+        void SendStick(long state)
+        {
+            if (sentStick == state) return;
+            sentStick = state;
+            sendStick(unchecked((short)(state >> 16)) / 32767f,
+                unchecked((short)state) / 32767f,state == 0 ? 0 : 1);
         }
 
         void Trigger(int hand, bool down)
@@ -162,6 +241,7 @@ namespace Avtl
 
         void Point(Quaternion direction, Quaternion headRotation, Vector3 head, float now)
         {
+            if (DesktopMode) return;
             if (centerPointer)
             {
                 pointerBase = headRotation * Quaternion.Inverse(direction);
@@ -171,11 +251,17 @@ namespace Avtl
             BeamRay = new Pose(head, aim);
             rightAim[0] = DevicePose.BeamPointer(aim, headRotation, head, true, LowPointer);
             RightAim = rightAim;
+            SendStick(stick);
             Trigger(1, touch.Sample(true, now));
         }
 
         public void Sample(Quaternion origin, Vector3 anchor, Quaternion headRotation, Vector3 head)
         {
+            if (DesktopMode)
+            {
+                Status = "PC input  /  VR controls paused";
+                return;
+            }
             string status;
             if (Hands)
             {
@@ -185,10 +271,18 @@ namespace Avtl
 #if AVTL_REPLAY
                 ReplayHands(head, headRotation);
 #else
-                Left = ReadHand(0, hands.leftHand, origin, anchor, head);
-                Right = ReadHand(1, hands.rightHand, origin, anchor, head);
+                Left = ReadHand(0, hands.leftHand, origin, anchor, head, headRotation);
+                Right = ReadHand(1, hands.rightHand, origin, anchor, head, headRotation);
 #endif
-                status = Left != null ? Right != null ? "Both hands tracked" : "Left hand tracked" :
+                if (Calibration != null)
+                {
+                    Calibration.Observe(new Pose(head,headRotation),aim[Calibration.Side],Time.unscaledTimeAsDouble);
+                    status = Calibration.Message;
+                }
+                else if ((Left != null && aim[0].Active != aim[0].Method) ||
+                         (Right != null && aim[1].Active != aim[1].Method))
+                    status = "XREAL aim unavailable · Ergonomic fallback";
+                else status = Left != null ? Right != null ? "Both hands tracked" : "Left hand tracked" :
                     Right != null ? "Right hand tracked" : "Show hands to the glasses";
             }
             else
@@ -196,9 +290,10 @@ namespace Avtl
                 LeftAim = null;
                 var controller = XREALVirtualController.Singleton;
                 if (controller != null && controller.Controller.isValid &&
-                    controller.Controller.TryGetFeatureValue(CommonUsages.deviceRotation, out var direction))
+                    controller.Controller.TryGetFeatureValue(CommonUsages.deviceRotation, out var direction) &&
+                    Mathf.Abs(Quaternion.Dot(direction,direction) - 1) < .05f)
                 {
-                    Point(direction, headRotation, head, Time.realtimeSinceStartup);
+                    Point(direction.normalized, headRotation, head, Time.realtimeSinceStartup);
                     status = "Beam pointer  /  Right controller";
                 }
                 else
@@ -219,40 +314,76 @@ namespace Avtl
             Status = status;
         }
 
-        DevicePose[] ReadHand(int side, XRHand hand, Quaternion origin, Vector3 anchor, Vector3 head)
+        Pose? NativeAim(int side, Quaternion origin, Vector3 anchor)
+        {
+            if (!handDevices[side].isValid && Time.unscaledTime >= nextLookup[side])
+            {
+                nextLookup[side] = Time.unscaledTime + 1;
+                InputDevices.GetDevicesWithCharacteristics(side == 0 ?
+                    InputDeviceCharacteristics.Left : InputDeviceCharacteristics.Right,candidates);
+                foreach (var device in candidates)
+                    if (device.name.StartsWith("XREAL Hand Tracking",System.StringComparison.Ordinal))
+                    {
+                        handDevices[side] = device;
+                        break;
+                    }
+            }
+            var source = handDevices[side];
+            if (!source.isValid || (source.TryGetFeatureValue(CommonUsages.isTracked,out bool tracked) && !tracked) ||
+                !source.TryGetFeatureValue(PointerPosition,out var p) ||
+                !source.TryGetFeatureValue(PointerRotation,out var q) ||
+                !(Mathf.Abs(Quaternion.Dot(q,q)-1) < .05f)) return null;
+            var wrist = rawJoints[XRHandJointID.Wrist.ToIndex()].position;
+            if (!(p.sqrMagnitude > .0001f && (p - wrist).sqrMagnitude < .35f * .35f)) return null;
+            return new Pose(origin * p - anchor,origin * q.normalized);
+        }
+
+        DevicePose[] ReadHand(int side, XRHand hand, Quaternion origin, Vector3 anchor, Vector3 head, Quaternion headRotation)
         {
             bool valid = hand.isTracked;
             for (int i = 0; valid && i < rawJoints.Length; i++)
                 valid = hand.GetJoint(XRHandJointIDUtility.FromIndex(i)).TryGetPose(out rawJoints[i]);
-            return MapHand(side, valid ? rawJoints : null, origin, anchor, head);
+            return MapHand(side, valid ? rawJoints : null, origin, anchor, head, headRotation,
+                valid ? NativeAim(side,origin,anchor) : null);
         }
 
-        DevicePose[] MapHand(int side, Pose[] samples, Quaternion origin, Vector3 anchor, Vector3 head)
+        DevicePose[] MapHand(int side, Pose[] samples, Quaternion origin, Vector3 anchor, Vector3 head,
+            Quaternion headRotation, Pose? native)
         {
             if (samples == null)
             {
+                aim[side].Clear();
                 Trigger(side, false);
                 return null;
             }
+            var root = samples[XRHandJointID.Wrist.ToIndex()];
+            var thumb = samples[XRHandJointID.ThumbTip.ToIndex()].position;
+            var index = samples[XRHandJointID.IndexTip.ToIndex()].position;
+            float gap = Vector3.Distance(thumb,index);
+            bool pinched = TrackingPolicy.Pinched(true,gap,aim[side].Pinched);
             var joints = side == 0 ? left : right;
             for (int i = 1; i < joints.Length; i++)
             {
-                // OpenXR / ALVR starts with palm, wrist. Unity starts with wrist, palm.
-                var pose = samples[i < 2 ? 1 - i : i];
+                // ALVR reserves slot 0 for the tracker root. Unity puts the wrist first.
+                var pose = samples[i == 1 ? 0 : i];
                 joints[i] = new DevicePose(origin * pose.rotation, origin * pose.position - anchor);
             }
-            var thumb = joints[XRHandJointID.ThumbTip.ToIndex()].position;
-            var index = joints[XRHandJointID.IndexTip.ToIndex()].position;
-            pinch[side] = Eye.Mirror((thumb + index) * .5f);
-            float distance = Vector3.Distance(thumb, index);
-            var bases = (joints[XRHandJointID.ThumbProximal.ToIndex()].position +
-                joints[XRHandJointID.IndexProximal.ToIndex()].position) * .5f;
-            var direction = pinch[side] - Eye.Mirror(bases);
-            if (direction.sqrMagnitude < .0001f) direction = pinch[side] - head;
-            var rotation = direction.sqrMagnitude > .0001f ? Quaternion.LookRotation(direction) : origin;
-            handRays[side] = new Pose(pinch[side], rotation);
+            pinch[side] = origin * ((thumb + index) * .5f) - anchor;
+
+            // The two MCP knuckles move with the palm, not the bending fingertips.
+            var knuckles = Vector3.Lerp(samples[XRHandJointID.IndexProximal.ToIndex()].position,
+                samples[XRHandJointID.MiddleProximal.ToIndex()].position, 1f / 3f);
+            aim[side].Sample(side,head,headRotation,origin * root.position - anchor,origin * knuckles - anchor,
+                native,pinched,Time.unscaledTimeAsDouble);
+            if (Calibration != null) return null;
+            if (waitForOpen[side])
+            {
+                if (TrackingPolicy.Pinched(true,gap,true)) return null;
+                waitForOpen[side] = false;
+            }
+            handRays[side] = aim[side].Corrected(headRotation);
             joints[0] = DevicePose.HandTracker(handRays[side], side == 1);
-            Trigger(side, TrackingPolicy.Pinched(true, distance, pressed[side]));
+            Trigger(side, pinched);
             return joints;
         }
     }

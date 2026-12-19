@@ -61,7 +61,13 @@ class Preview(unittest.TestCase):
     def test_remote_accessory_free_input_and_pair_retry(self):
         self.page.goto((Path(__file__).resolve().parents[1] / "remote.html").as_uri())
         remote = self.page.locator("#remote")
+        self.press(remote, "Center Beam")
+        expect(self.page.locator("output")).to_have_text("Beam centered")
+        self.press(remote, "Recenter View")
+        expect(self.page.locator("output")).to_have_text("View recentered")
         self.press(remote, "Touchpad")
+        expect(remote.get_by_role("button", name="Center Beam")).to_have_count(0)
+        expect(remote.get_by_role("button", name="VR paused")).to_be_disabled()
         pad = remote.locator(".touch").bounding_box()
         cursor = self.page.locator("#cursor")
         start = cursor.bounding_box()["x"]
@@ -84,6 +90,7 @@ class Preview(unittest.TestCase):
         self.press(self.page, "Codes match")
         self.press(self.page, "Allow input")
         field = self.page.locator("#type")
+        expect(remote.get_by_role("button", name="VR paused")).to_be_disabled()
         expect(field).to_be_focused()
         self.page.keyboard.insert_text("שלום 世界")
         expect(self.page.locator("#query")).to_have_text("שלום 世界")
@@ -103,11 +110,16 @@ class Preview(unittest.TestCase):
         self.page.goto((Path(__file__).resolve().parents[1] / "remote.html").as_uri())
         remote = self.page.locator("#remote")
         self.press(remote, "Settings")
-        choices = {"height": "Eye", "warp": "2 m", "overlay": "Hide"}
+        choices = {"height": "Eye", "warp": "2 m", "overlay": "Show", "targets": "Hide"}
         for key, value in choices.items():
             remote.locator(f'[data-do="{key}"]').click()
             self.press(self.page.locator("#sheet"), value)
         self.page.reload()
+        expect(self.page.locator("#cursor")).to_have_count(0)
+        self.press(remote, "Hands")
+        expect(self.page.locator("#cursor")).to_have_count(0)
+        self.press(remote, "Touchpad")
+        expect(self.page.locator("#cursor")).to_be_visible()
         self.press(remote, "Settings")
         for key, value in choices.items():
             expect(remote.locator(f'[data-do="{key}"] b')).to_have_text(value)

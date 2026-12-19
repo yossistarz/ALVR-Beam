@@ -27,6 +27,22 @@ run.bat
 
 Hardware support depends on the XREAL runtime. Positional tracking and hands require compatible hardware; rotation-only tracking is the fallback. Phone text uses Windows Unicode input, which some raw-input games may ignore.
 
+### Remote modes
+
+- **Beam:** Tap to select. Slide immediately to move only the SteamVR right thumbstick. Hold still for 250 ms until **Trigger held** appears, then slide to move the stick with the trigger pressed. Returning to the starting point centers the stick without releasing the trigger. Lift to release both.
+- **Center Beam** aligns the pointer to the center of your current view without moving the world. **Recenter View** resets the view and the pointer together.
+- **Hands:** Pinch to select or drag. Tracked hands stay active regardless of posture, so the receiving app can decide how to handle resting hands.
+- **Touchpad and Keyboard:** Both suspend the Beam controller and both hands, including their SteamVR buttons and local indicators. Head tracking, video and paired PC input continue. Switching between these tabs or losing the PC input connection does not re-enable VR controls. Select **Beam** or **Hands** to resume.
+- **Touchpad clicks:** Tap to click, slide to move, or hold still for 200 ms until **Left button held** appears and then slide to drag. The separate **Left click** and **Right click** buttons press immediately and stay down while held. Quick clicks last about 80 ms so apps that poll once per frame can detect them.
+
+### Hand aiming
+
+With supported glasses, open **Settings → Left hand aim** or **Right hand aim**. Choose **XREAL native** (default, with ergonomic fallback), **Ergonomic** (estimated shoulder and wrist), or **Head assisted** (includes head direction, not eye tracking). Pinching uses recent aiming history to reduce selection drift, then allows deliberate dragging.
+
+Choose **Calibrate** for each hand. Face forward, point naturally at each of nine rings in the glasses, pause briefly, pinch and release. The stream stays connected, but the local targets replace the video and hand input is withheld from SteamVR. The phone compares all three methods at three depths. Review the estimated error, steadiness and pinch shift; save the recommendation or cancel without changing your profile. Only the selected method and angular correction are saved, not raw samples. Use **Reset this hand** to clear that side.
+
+**Settings → Target visibility → Hide** hides both Beam and hand dots while keeping hand outlines, pointing, clicking and dragging active. This preserves the previous **Outline only** choice. **Local overlay** still controls the overall overlay, and calibration rings remain visible. **Hand dot depth** sets the approximate screen distance when dots are shown. SteamVR and other apps can still draw their own indicators.
+
 ### Mouse responsiveness (experimental)
 
 Open the remote's gear after connecting. **Mouse prediction: Strong** and **Fast response: On** are the defaults for anyone who hasn't chosen settings yet. Each can be changed independently. Upgrades keep your saved choices, including Off.

@@ -41,6 +41,8 @@ namespace Avtl
         Text tracking;
 #if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
         string lastTracking, lastDetail;
+        static readonly float[] DotDepths = {1f, 1.5f, 2f, 3f};
+        int dotDepth;
         bool lastHands, lastMuted;
         float nextFrameReport;
         int reportedChecks;
@@ -57,6 +59,8 @@ namespace Avtl
 #if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
             Warp = (WarpMode)Mathf.Clamp(PlayerPrefs.GetInt("warp",0),0,2);
             visibility.Mode = (OverlayMode)Mathf.Clamp(PlayerPrefs.GetInt("overlay",0),0,2);
+            // Preserve the former "Outline only" preference when upgrading.
+            visibility.ShowTargets = PlayerPrefs.GetInt("handStyle",0) == 0;
 #endif
             this.scan = scan;
             this.connect = connect;
@@ -141,9 +145,45 @@ namespace Avtl
         {
             input = source;
 #if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
-            if (input != null) input.LowPointer = PlayerPrefs.GetInt("height",0) == 0;
+            if (input != null)
+            {
+                input.LowPointer = PlayerPrefs.GetInt("height",0) == 0;
+                dotDepth = Mathf.Clamp(PlayerPrefs.GetInt("dotDepth",2),0,DotDepths.Length-1);
+                input.DotDepth = DotDepths[dotDepth];
+                for (int i = 0; i < 2; i++)
+                    LoadAim(i,(HandMethod)Mathf.Clamp(PlayerPrefs.GetInt("aim"+i,0),0,2));
+            }
 #endif
         }
+
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+        void LoadAim(int side, HandMethod method)
+        {
+            string key = $"aim{side}.{method}";
+            input.SelectAim(side,method,new Vector2(PlayerPrefs.GetFloat(key+".yaw"),PlayerPrefs.GetFloat(key+".pitch")));
+        }
+
+        void SaveAim(int side, HandMethod method)
+        {
+            PlayerPrefs.SetInt("aim"+side,(int)method);
+            PlayerPrefs.Save();
+            LoadAim(side,method);
+            lastTracking = null;
+        }
+
+        void SaveCalibration()
+        {
+            var session = input.Calibration;
+            if (session == null || !session.Done || session.Best < 0) return;
+            var method = (HandMethod)session.Best;
+            var offset = session.Offset(session.Best);
+            string key = $"aim{session.Side}.{method}";
+            PlayerPrefs.SetFloat(key+".yaw",offset.x);
+            PlayerPrefs.SetFloat(key+".pitch",offset.y);
+            SaveAim(session.Side,method);
+            input.EndCalibration();
+        }
+#endif
 
         public void SetBackground(bool active)
         {
@@ -152,6 +192,7 @@ namespace Avtl
             if (active)
             {
                 fastUntil = onsetUntil = 0;
+                input.EndCalibration();
                 if (!input.Hands) input.Release();
             }
 #if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
@@ -164,12 +205,14 @@ namespace Avtl
             if (input == null || glassesOnly) return;
 #if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
             if (pc == null) return;
+            input.ReadPad(pc.CallStatic<long>("readPad"));
             for (int i = 0; i < 16; i++)
             {
                 string action = pc.CallStatic<string>("pollAction");
                 if (string.IsNullOrEmpty(action)) break;
                 switch (action)
                 {
+                    case "tap": input.Touch(true); input.Touch(false); break;
                     case "down": input.Touch(true); break;
                     case "up": input.Touch(false); break;
                     case "mouseStart":
@@ -177,10 +220,41 @@ namespace Avtl
                         goto case "mouseActive";
                     case "mouseActive": fastUntil = Time.realtimeSinceStartupAsDouble + .20; break;
                     case "mouseIdle": fastUntil = onsetUntil = 0; break;
+                    case "centerBeam":
+                        if (!input.Hands && !input.DesktopMode) input.CenterPointer();
+                        break;
                     case "center": recenter(); break;
                     case "steam": input.Dashboard(); break;
                     case "mute": audio(); break;
                     case "end": end(); return;
+                    case "calibrate0": case "calibrate1":
+                        if (!input.Calibrate(action[9]-'0')) pc.CallStatic("switchFailed",input.Hands);
+                        lastTracking = null;
+                        break;
+                    case "cancelAim": input.EndCalibration(); lastTracking = null; break;
+                    case "saveAim": SaveCalibration(); break;
+                    case "aim00": case "aim01": case "aim02":
+                    case "aim10": case "aim11": case "aim12":
+                        SaveAim(action[3]-'0',(HandMethod)(action[4]-'0'));
+                        break;
+                    case "resetAim0": case "resetAim1":
+                        int side = action[8]-'0';
+                        for (int method = 0; method < 3; method++)
+                        {
+                            string key = $"aim{side}.{(HandMethod)method}";
+                            PlayerPrefs.DeleteKey(key+".yaw");
+                            PlayerPrefs.DeleteKey(key+".pitch");
+                            LoadAim(side,(HandMethod)method);
+                        }
+                        SaveAim(side,HandMethod.Native);
+                        break;
+                    case "depth0": case "depth1": case "depth2": case "depth3":
+                        dotDepth = action[5]-'0';
+                        input.DotDepth = DotDepths[dotDepth];
+                        PlayerPrefs.SetInt("dotDepth",dotDepth);
+                        PlayerPrefs.Save();
+                        lastTracking = null;
+                        break;
                     case "hands": case "beam":
                         if (input.Hands != (action == "hands") && !input.Switch())
                         {
@@ -196,6 +270,11 @@ namespace Avtl
                     case "overlay0": case "overlay1": case "overlay2":
                         visibility.Mode = (OverlayMode)(action[7] - '0');
                         PlayerPrefs.SetInt("overlay",(int)visibility.Mode);
+                        PlayerPrefs.Save();
+                        break;
+                    case "targets0": case "targets1":
+                        visibility.ShowTargets = action == "targets0";
+                        PlayerPrefs.SetInt("handStyle",visibility.ShowTargets ? 0 : 1);
                         PlayerPrefs.Save();
                         break;
                     case "warp0": case "warp1": case "warp2":
@@ -214,7 +293,10 @@ namespace Avtl
             lastDetail = input.Status;
             lastHands = input.Hands;
             lastMuted = muted;
-            pc.CallStatic("update",lastTracking,lastDetail ?? "",lastHands,lastMuted,lateChecks,lateFrames);
+            var calibration = input.Calibration;
+            pc.CallStatic("update",lastTracking,lastDetail ?? "",lastHands,lastMuted,lateChecks,lateFrames,
+                (int)input.Method(0),(int)input.Method(1),dotDepth,calibration?.Step ?? -1,
+                calibration?.Best ?? -1,calibration?.Results ?? "");
 #else
             if (inputStatus != null) inputStatus.text = input.Status;
 #endif
@@ -241,7 +323,7 @@ namespace Avtl
             using (var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
             using (var activity = player.GetStatic<AndroidJavaObject>("currentActivity"))
                 pc.CallStatic("open",activity,address,name,tracking.text,input.Hands,input.SupportsHands,
-                    muted,input.LowPointer ? 0 : 1,(int)visibility.Mode,(int)Warp);
+                    muted,input.LowPointer ? 0 : 1,(int)visibility.Mode,(int)Warp,visibility.ShowTargets ? 0 : 1);
         }
 #else
         static void Hold(Image button, Action<bool> action)
@@ -274,7 +356,9 @@ namespace Avtl
                     visibility.Mode == OverlayMode.Show ? OverlayMode.Hide : OverlayMode.Auto;
                 overlayButton.text = "Overlay: " + visibility.Mode;
             }, false, -157, 298).GetComponentInChildren<Text>();
-            Label(panel, "STREAMING", 157, -495, 23, Sky, true, 298);
+            if (!input.Hands && input.SupportsHands)
+                Button("Center Beam", -495, input.CenterPointer, false, 157, 298);
+            else Label(panel, "STREAMING", 157, -495, 23, Sky, true, 298);
             inputStatus = Label(panel, input.Status, 0, -393, 30, Color.white, true);
             Button("SteamVR menu", -293, input.Dashboard, false, -157, 298);
             if (input.SupportsHands)
@@ -288,7 +372,7 @@ namespace Avtl
                         inputStatus = null;
                     }
                 }, false, 157, 298);
-            else Button("Center ray", -293, input.CenterPointer, false, 157, 298);
+            else Button("Center Beam", -293, input.CenterPointer, false, 157, 298);
 
             var ring = Disc(panel, 444, Sky);
             var pad = Disc(ring.transform, 435, Slate);
@@ -313,7 +397,7 @@ namespace Avtl
                 }, false, 251, 110);
                 height.rectTransform.sizeDelta = new Vector2(110, 78);
             }
-            Button("Recenter", 305, recenter, false, -157, 298);
+            Button("Recenter View", 305, recenter, false, -157, 298);
             Button(muted ? "Unmute" : "Mute", 305, audio, false, 157, 298);
             string warp = Warp == WarpMode.Rotation ? "Rotation" : Warp == WarpMode.Focus ? "2 m" : "Off";
             Button("Warp: " + warp, 433, () =>

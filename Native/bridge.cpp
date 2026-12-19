@@ -185,6 +185,11 @@ int avtl_poll(int* w, int* h) {
                 const uint64_t inputs[] = {
                     alvr_path_string_to_id("/user/hand/left/input/trigger/value"),
                     alvr_path_string_to_id("/user/hand/right/input/trigger/value"),
+                    alvr_path_string_to_id("/user/hand/right/input/thumbstick/x"),
+                    alvr_path_string_to_id("/user/hand/right/input/thumbstick/y"),
+                    // ALVR's automatic mapping enables the touch binding with the click path.
+                    alvr_path_string_to_id("/user/hand/right/input/thumbstick/click"),
+                    alvr_path_string_to_id("/user/hand/right/input/thumbstick/touch"),
                     alvr_path_string_to_id("/user/hand/left/input/menu/click")
                 };
                 alvr_send_custom_interaction_profile(alvr_path_string_to_id("/user/hand/left"),
@@ -237,6 +242,21 @@ void avtl_trigger(int hand, int pressed) {
     button.tag = ALVR_BUTTON_VALUE_SCALAR;
     button.scalar = pressed ? 1.0f : 0.0f;
     alvr_send_button(triggers[hand == 1], button);
+}
+
+void avtl_stick(float x, float y, int touched) {
+    static const auto axisX = alvr_path_string_to_id("/user/hand/right/input/thumbstick/x");
+    static const auto axisY = alvr_path_string_to_id("/user/hand/right/input/thumbstick/y");
+    static const auto touch = alvr_path_string_to_id("/user/hand/right/input/thumbstick/touch");
+    AlvrButtonValue value{};
+    value.tag = ALVR_BUTTON_VALUE_SCALAR;
+    value.scalar = x;
+    alvr_send_button(axisX, value);
+    value.scalar = y;
+    alvr_send_button(axisY, value);
+    value.tag = ALVR_BUTTON_VALUE_BINARY;
+    value.binary = touched != 0;
+    alvr_send_button(touch, value);
 }
 
 void avtl_dashboard(int pressed) {

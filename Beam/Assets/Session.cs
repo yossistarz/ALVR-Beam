@@ -63,6 +63,7 @@ namespace Avtl
     public sealed class OverlayState
     {
         public OverlayMode Mode { get; set; }
+        public bool ShowTargets { get; set; } = true;
         float hideUntil;
 
         public void Receive(string message, float now)

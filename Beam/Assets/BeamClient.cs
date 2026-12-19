@@ -87,8 +87,11 @@ namespace Avtl
             bool running = alvr != null && alvr.Running;
             phone.UpdateConnection(device, mode, running, live, alvr?.Muted == true,
                 selected?.ToString(), running ? alvr.Hostname : null, status, error);
-            hud.gameObject.SetActive(!live || mode == Tracking.None);
-            background.enabled = live && mode != Tracking.None;
+            bool calibrating = live && mode != Tracking.None && input.Calibration != null;
+            hud.gameObject.SetActive(!live || mode == Tracking.None || calibrating);
+            hud.transform.localPosition = calibrating ? new Vector3(0,.30f,2) : Vector3.forward * 2;
+            hud.characterSize = calibrating ? .004f : .007f;
+            background.enabled = live && mode != Tracking.None && !calibrating;
             hud.text = "ALVR  /  BEAM\n" + (mode == Tracking.None ? "Check tracking on Beam Pro" :
                 error != null ? "Check Beam Pro" : running ? status : "Choose a PC on Beam Pro");
         }
@@ -325,7 +328,9 @@ namespace Avtl
                 }
                 UpdateEye(0);
                 UpdateEye(1);
-                if (visibility.Visible(Time.unscaledTime)) overlay.Update(input, position + StandingHeight, orientation);
+                if (input.Calibration != null) hud.text = input.Calibration.Message;
+                if (input.Calibration != null || visibility.Visible(Time.unscaledTime))
+                    overlay.Update(input, position + StandingHeight, orientation, visibility.ShowTargets);
                 else overlay.Hide();
             }
             alvr.Track(orientation, position + StandingHeight, wasPositional ? origin * linear : Vector3.zero,
@@ -366,9 +371,11 @@ namespace Avtl
             if (alvr == null || !alvr.Running) return;
             if (live)
             {
+                var calibration = input.Calibration;
                 phone.SetBackground(GlassesOnly);
                 phone.UpdateRemote(alvr.LateChecks, alvr.LateFrames);
                 if (alvr == null) return;
+                if (calibration != input.Calibration) Refresh();
             }
             if (mode == Tracking.None && Time.realtimeSinceStartup - lastTracked > 3)
             {

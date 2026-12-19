@@ -7,7 +7,86 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class PointerSources {
+    private static void checkPadClicks() {
+        List<Integer> edges = new ArrayList<>();
+        List<Long> due = new ArrayList<>();
+        List<Runnable> timers = new ArrayList<>();
+        PadButton button = new PadButton(edges::add,(task,delay) -> {
+            due.add(delay);
+            timers.add(task);
+        });
+        button.tap(100);
+        if (!edges.equals(List.of(1)) || !due.equals(List.of(80L)))
+            throw new AssertionError("A touchpad tap must span multiple Windows polling frames");
+        timers.remove(0).run();
+        if (!edges.equals(List.of(1,0))) throw new AssertionError("Tap did not release");
+
+        edges.clear();
+        button.press(300);
+        if (!button.held() || !edges.equals(List.of(1)))
+            throw new AssertionError("Dedicated button must press before finger lift");
+        button.finishTap();
+        button.tap(450);
+        if (!button.held() || !edges.equals(List.of(1)))
+            throw new AssertionError("Movement or a second contact interrupted a held button");
+        button.release(1100);
+        if (!edges.equals(List.of(1,0)) || !timers.isEmpty())
+            throw new AssertionError("Long hold should release immediately on lift");
+
+        edges.clear();
+        button.press(1200);
+        button.release(1220);
+        if (!edges.equals(List.of(1)) || due.get(1) != 60)
+            throw new AssertionError("Short button press should extend only the missing time");
+        button.tap(1240);
+        timers.remove(0).run();
+        if (!edges.equals(List.of(1,0,1)))
+            throw new AssertionError("An old release interrupted the next click");
+        button.finishTap();
+        button.press(1280);
+        button.cancel();
+        button.cancel();
+        timers.remove(0).run();
+        if (button.held() || !edges.equals(List.of(1,0,1,0,1,0)))
+            throw new AssertionError("Cancellation or a new move left a mouse button stuck");
+    }
+
+    private static void checkStick() {
+        BeamStick stick = new BeamStick(8,72);
+        stick.begin(120,300);
+        stick.move(124,297);
+        if (stick.sample() != 0 || stick.end() != BeamStick.Gesture.PENDING)
+            throw new AssertionError("Tap jitter turned into a stick movement");
+        stick.begin(120,300);
+        if (!stick.hold() || !stick.triggerHeld() || stick.sample() != 0)
+            throw new AssertionError("Stationary hold must press only the trigger");
+        stick.move(120,260);
+        if (stick.sample() != 0x100004000L || !stick.triggerHeld() || stick.hold())
+            throw new AssertionError("Hold then slide must keep the original trigger and move the stick");
+        stick.move(120,300);
+        if (stick.sample() != 1L << 32 || !stick.triggerHeld())
+            throw new AssertionError("Returning to the origin released the trigger");
+        stick.move(48,300);
+        if (stick.x() != -1 || stick.end() != BeamStick.Gesture.TRIGGER ||
+            stick.triggerHeld() || stick.sample() != 0 || stick.end() != BeamStick.Gesture.IDLE)
+            throw new AssertionError("Ending a combined gesture must release both controls exactly once");
+        stick.begin(120,300);
+        stick.move(120,260);
+        if (stick.hold() || stick.sample() != 0x100004000L)
+            throw new AssertionError("Upward slide should be half stick up without a trigger");
+        stick.move(20,400);
+        if (Math.abs(stick.x()+.7071) > .001 || Math.abs(stick.y()+.7071) > .001 ||
+            (short)(stick.sample() >> 16) >= 0 || (short)stick.sample() >= 0)
+            throw new AssertionError("Diagonal stick motion must stay inside the signed unit circle");
+        stick.move(120,300);
+        if (stick.sample() != 1L << 32 || stick.hold() || stick.end() != BeamStick.Gesture.STICK ||
+            stick.sample() != 0 || stick.end() != BeamStick.Gesture.IDLE)
+            throw new AssertionError("Returning to center or cancelling a slide produced a click");
+    }
+
     public static void main(String[] args) {
+        checkPadClicks();
+        checkStick();
         MouseBatch.Pulses pulses = new MouseBatch.Pulses();
         if (!"mouseActive".equals(pulses.signal(0,false)) ||
                 !"mouseStart".equals(pulses.signal(3,true)) || pulses.signal(10,true) != null ||

@@ -33,6 +33,7 @@ const clamp = n => Math.max(2, Math.min(97, n));
 const options = {
   height: ['Pointer height','Low','Eye'],
   overlay: ['Local overlay','Auto','Show','Hide'],
+  targets: ['Target visibility','Show','Hide'],
   warp: ['Stabilization','Rotation','2 m','Off']
 };
 let session, screen, sheet, mode, pairing, pendingMode, prefs, text, dashboard, cursor, noticeTimer;
@@ -43,6 +44,7 @@ function preference(key, value) {
   try {
     if (value) localStorage.setItem(name, value);
     const saved = localStorage.getItem(name);
+    if (key === 'targets' && saved === null && localStorage.getItem('avtl.preview.handStyle') === 'Outline only') return 'Hide';
     if (options[key].slice(1).includes(saved)) return saved;
   } catch (error) {
     if (!['SecurityError','QuotaExceededError'].includes(error.name)) throw error;
@@ -132,6 +134,7 @@ function settings() {
       ${setup ? '' : `<h3>Glasses</h3><div class="group">
         ${row('height','pointer','Pointer height','Beam controller',prefs.height)}
         ${row('overlay','grid','Local overlay','Dots and hand outlines',prefs.overlay)}
+        ${row('targets','focus','Target visibility','Beam and hand dots',prefs.targets)}
         ${row('warp','focus','Stabilization','Reprojection mode',prefs.warp)}
       </div>`}
     </div>
@@ -161,8 +164,8 @@ function surface() {
   </div>`;
   const hands = mode === 'hands';
   return btn('tap',`<span class="target"><span>${icon(mode)}</span></span>
-      <strong>${hands ? 'Pinch to select' : 'Tap to select'}</strong>
-      <small>${hands ? 'Use your thumb and index finger' : 'Hold to drag'}</small>`, 'zone trigger');
+      <strong>${hands ? 'Pinch to select' : 'Slide for thumbstick'}</strong>
+      <small>${hands ? 'Use your thumb and index finger' : 'Tap to select · Hold for trigger'}</small>`, 'zone trigger');
 }
 
 function controller() {
@@ -173,8 +176,10 @@ function controller() {
     <div class="modes">${Object.entries(modes).map(([id,title]) =>
       btn(id, icon(id)+title,mode === id ? 'selected' : '')).join('')}</div>
     ${surface()}
-    <div class="quick">${btn('center',icon('focus')+'Recenter')}
-      ${btn('steam',icon('steam')+'SteamVR',dashboard ? 'selected' : '')}
+    ${mode === 'pointer' ? btn('centerBeam','Center Beam','center-beam') : ''}
+    <div class="quick">${btn('center',icon('focus')+'Recenter View')}
+      ${['pad','keyboard'].includes(mode) ? '<button disabled>VR paused</button>' :
+        btn('steam',icon('steam')+'SteamVR',dashboard ? 'selected' : '')}
       ${btn('sound',prefs.muted ? icon('mute')+'Unmute' : icon('sound')+'Mute')}</div>
   </div>`;
 }
@@ -203,7 +208,7 @@ function sheetContent() {
       <div class="group">${['mouse','keyboard'].map(key => row('bt:'+key,key,key === 'mouse' ? 'Mouse' : 'Keyboard',
         prefs[key] ? 'Connected' : 'Available nearby',prefs[key] ? 'Disconnect' : 'Pair',prefs[key])).join('')}</div>`;
     case 'end': return `<h2>End stream?</h2><p>Your PC and input pairing will be remembered.</p>${action('disconnect','End stream')}`;
-    case 'height': case 'overlay': case 'warp': {
+    case 'height': case 'overlay': case 'targets': case 'warp': {
       const [title,...values] = options[sheet];
       return `<h2>${title}</h2>${values.map(v => btn('option:'+v,v+(v === prefs[sheet] ? icon('check') : ''),'ghost')).join('')}`;
     }
@@ -232,14 +237,15 @@ function windows() {
   } else {
     contents = `<div class="clock">19:42<small>Friday, December 18</small></div>`;
   }
+  const visible = !['pointer','hands'].includes(mode) || (prefs.overlay !== 'Hide' && prefs.targets === 'Show');
   $('#desktop').innerHTML = `${contents}<div class="taskbar">${['win','search','folder','steam','brand'].map(icon).join('')}</div>
-    ${live && !pairing ? `<div id="cursor" style="left:${cursor[0]}%;top:${cursor[1]}%">${icon('pointer')}</div>` : ''}
+    ${live && !pairing && visible ? `<div id="cursor" style="left:${cursor[0]}%;top:${cursor[1]}%">${icon('pointer')}</div>` : ''}
     <output hidden></output>`;
   const hints = {
     connect: ['Connect your glasses', 'Choose the PC on your Wi-Fi, then approve the connection here.'],
     setup: ['One-time setup', 'Pair PC input once for both phone controls and physical devices.'],
     settings: ['Everything in one place', 'Check what’s off, change permissions or manage your paired devices.'],
-    pointer: ['Beam pointer', 'Aim with the Beam Pro. Tap anywhere in the large area to select.'],
+    pointer: ['Beam pointer', 'Slide for the stick alone. Hold for 250 ms first to slide with the trigger pressed.'],
     hands: ['Hand tracking', 'Point with your fingers and pinch to select. Tap the hand to simulate a pinch.'],
     pad: ['Touchpad', 'Drag on the pad to move the pointer on the desktop above.'],
     keyboard: ['System keyboard', 'Use your usual keyboard and language. Try Ctrl + Shift + Esc.']
@@ -335,7 +341,7 @@ document.addEventListener('click', event => {
     case 'reject': pairing = null; sheet = 'declined'; break;
     case 'close': pairing = null; pendingMode = null; sheet = ''; break;
     case 'end': case 'bluetooth': case 'input': case 'win': case 'glasses':
-    case 'height': case 'overlay': case 'warp': sheet = key; break;
+    case 'height': case 'overlay': case 'targets': case 'warp': sheet = key; break;
     case 'option': prefs[sheet] = preference(sheet, value); sheet = ''; break;
     case 'bt': prefs[value] = !prefs[value]; break;
     case 'permission': prefs[sheet] = !prefs[sheet]; sheet = ''; break;
@@ -349,6 +355,7 @@ document.addEventListener('click', event => {
     case 'disconnect':
       session.end(); screen = 'connect'; sheet = ''; text = ''; mode = 'pointer'; dashboard = false;
       break;
+    case 'centerBeam': cursor = [50,50]; message = 'Beam centered'; break;
     case 'center': cursor = [50,50]; message = 'View recentered'; break;
     case 'sound': prefs.muted = !prefs.muted; message = prefs.muted ? 'Audio muted' : 'Audio on'; break;
     case 'steam': dashboard = !dashboard; break;

@@ -15,9 +15,11 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.accessibility.AccessibilityManager;
 import android.widget.LinearLayout;
@@ -29,6 +31,12 @@ final class RemotePanel extends LinearLayout {
     private static final int WHITE = 0xfffafafe, GRAY = 0xffb8bbc7, TILE = 0xff272932;
     private static final int ORANGE = 0xffff8156, GREEN = 0xff66deb2, NIGHT = 0xff14151b;
     private static final String[] MODES = {"Beam","Hands","Touchpad","Keyboard"};
+    private static final String[] TARGETS = {"Show","Hide"};
+    private static final String[] AIM = {"XREAL native","Ergonomic","Head assisted"};
+    private static final String[] DEPTH = {"1 m","1.5 m","2 m","3 m"};
+    private final int[] aim = new int[2];
+    private int side, depth = 2, step = -1, best = -1;
+    private String results = "";
     private static final String[] PREDICTION = {"Off","Measure only","Light","Balanced","Strong"};
     private static final String[] HEIGHT = {"Low","Eye"}, OVERLAY = {"Auto","Show","Hide"},
         WARP = {"Rotation","2 m","Off"};
@@ -41,14 +49,15 @@ final class RemotePanel extends LinearLayout {
     private final TextView[] modifiers = new TextView[4];
     private String tracking, detail = "", page, returnPage;
     private boolean hands, muted;
-    private int mode, height, overlay, warp, pending = -1;
+    private volatile int mode, pending = -1;
+    private int height, overlay, warp, targets;
     private TextView deviceLabel, trackingLabel, detailLabel, sound, resumeButton, gear, responseLabel;
     private String responseDetail = "Freshest frame at movement start";
     private PhoneKeyboard keyboard;
     private RemotePad pad;
 
     RemotePanel(PcControls pc, Activity activity, String name, String tracking,
-                boolean hands, boolean supported, boolean muted, int height, int overlay, int warp) {
+                boolean hands, boolean supported, boolean muted, int height, int overlay, int warp, int targets) {
         super(activity);
         this.pc = pc;
         this.activity = activity;
@@ -59,6 +68,7 @@ final class RemotePanel extends LinearLayout {
         this.muted = muted;
         this.height = height;
         this.overlay = overlay;
+        this.targets = targets;
         this.warp = warp;
         mode = hands ? 1 : 0;
         scale = getResources().getDisplayMetrics().density;
@@ -154,23 +164,36 @@ final class RemotePanel extends LinearLayout {
         drawPage();
     }
 
-    void update(String tracking, String detail, boolean hands, boolean muted, int checks, int frames) {
+    void update(String tracking, String detail, boolean hands, boolean muted, int checks, int frames,
+                int left, int right, int depth, int step, int best, String results) {
+        boolean changed = aim[0] != left || aim[1] != right || this.depth != depth;
+        boolean progress = this.step != step || !this.results.equals(results);
+        aim[0] = left;
+        aim[1] = right;
+        this.depth = depth;
+        this.step = step;
+        this.best = best;
+        this.results = results;
         this.tracking = tracking;
         this.detail = detail;
         this.muted = muted;
         if (trackingLabel != null) trackingLabel.setText(tracking);
-        if (detailLabel != null && mode < 2) detailLabel.setText(detail);
+        if (detailLabel != null && (mode < 2 || page.equals("calibrating"))) detailLabel.setText(detail);
         if (sound != null) sound.setText(muted ? "Unmute" : "Mute");
         if (checks > 0) {
             responseDetail = frames+"/"+checks+" pre-render reads found a frame";
             if (responseLabel != null && pc.eager()) responseLabel.setText(responseDetail);
         }
+        if (page.equals("calibrating") && step < 0 && progress) {
+            page = "settings";
+            changed = true;
+        }
         if (this.hands != hands) {
             this.hands = hands;
-            if (mode < 2) {
-                mode = hands ? 1 : 0;
-                drawPage();
-            }
+            if (mode < 2) mode = hands ? 1 : 0;
+            drawPage();
+        } else if ((changed && page.equals("settings")) || (progress && page.equals("calibrating"))) {
+            drawPage();
         }
     }
 
@@ -179,8 +202,9 @@ final class RemotePanel extends LinearLayout {
     }
 
     void switchFailed(boolean active) {
+        if (page.equals("calibrating")) page = "settings";
         hands = active;
-        mode = active ? 1 : 0;
+        if (!desktopMode()) mode = active ? 1 : 0;
         drawPage();
         Toast.makeText(activity,"XREAL could not switch input mode.",Toast.LENGTH_LONG).show();
     }
@@ -195,9 +219,10 @@ final class RemotePanel extends LinearLayout {
             if (pending >= 0) mode = pending;
             pending = -1;
         }
-        if (!pc.connected() && mode >= 2) mode = hands ? 1 : 0;
         drawPage();
     }
+
+    boolean desktopMode() { return mode >= 2 || pending >= 2; }
 
     void dismissKeyboard() {
         if (keyboard == null) return;
@@ -205,9 +230,13 @@ final class RemotePanel extends LinearLayout {
         keyboard = null;
     }
 
+    void cancelPad() {
+        if (pad != null) pad.cancel();
+    }
+
     void drawPage() {
         dismissKeyboard();
-        if (pad != null) pad.cancel();
+        cancelPad();
         pad = null;
         deviceLabel = trackingLabel = detailLabel = sound = resumeButton = gear = responseLabel = null;
         removeAllViews();
@@ -225,6 +254,10 @@ final class RemotePanel extends LinearLayout {
                 break;
             case "height": choices("Pointer height",HEIGHT,height); break;
             case "overlay": choices("Local overlay",OVERLAY,overlay); break;
+            case "targets": choices("Target visibility",TARGETS,targets); break;
+            case "aim": aimPage(); break;
+            case "calibrating": calibrationPage(); break;
+            case "depth": choices("Hand dot depth",DEPTH,depth); break;
             case "warp": choices("Stabilization",WARP,warp); break;
         }
     }
@@ -269,12 +302,68 @@ final class RemotePanel extends LinearLayout {
             text(list,"GLASSES",12,GRAY,-1,22);
             row(list,"Pointer height","Beam controller",HEIGHT[height],false,() -> go("height"));
             row(list,"Local overlay","Dots and hand outlines",OVERLAY[overlay],false,() -> go("overlay"));
+            row(list,"Target visibility","Beam and hand dots",TARGETS[targets],false,() -> go("targets"));
+            if (supported) {
+                row(list,"Left hand aim","Choose or calibrate",AIM[aim[0]],false,() -> { side = 0; go("aim"); });
+                row(list,"Right hand aim","Choose or calibrate",AIM[aim[1]],false,() -> { side = 1; go("aim"); });
+                row(list,"Hand dot depth","Estimated distance to panel",DEPTH[depth],false,() -> go("depth"));
+            }
             row(list,"Stabilization","Reprojection mode",WARP[warp],false,() -> go("warp"));
         }
         primary(first ? "Open remote" : "Back to remote",() -> {
             settings.edit().putBoolean("setup",true).apply();
             go("remote");
         });
+    }
+
+    private void aimPage() {
+        title(side == 0 ? "Left hand aim" : "Right hand aim");
+        LinearLayout list = scroll();
+        text(list,"Choose a method or aim at nine targets in the glasses to compare all three.",15,GRAY,-1,16);
+        String[] descriptions = {"Use XREAL's pointer when available","Blend arm and wrist direction",
+            "Steer with head and hand · no eye tracking"};
+        for (int i = 0; i < AIM.length; i++) {
+            int method = i;
+            row(list,AIM[i],descriptions[i],aim[side] == i ? "Selected" : "",aim[side] == i,() -> {
+                pc.action("aim"+side+method);
+                aim[side] = method;
+                go("settings");
+            });
+        }
+        button(list,"Reset this hand",46,16,() -> {
+            pc.action("resetAim"+side);
+            aim[side] = 0;
+            go("settings");
+        });
+        text(list,"Calibration temporarily replaces the stream view. Open your hand, point naturally at each ring and pinch. Release between targets. No pinches go to the PC.",14,GRAY,-1,16);
+        primary("Calibrate "+(side == 0 ? "left" : "right")+" hand",() -> {
+            mode = 1;
+            step = -1;
+            best = -1;
+            results = "";
+            pc.action("calibrate"+side);
+            go("calibrating");
+        });
+        button(this,"Back",48,10,() -> go("settings"));
+    }
+
+    private void calibrationPage() {
+        title(side == 0 ? "Left hand calibration" : "Right hand calibration");
+        LinearLayout list = scroll();
+        if (results.isEmpty()) {
+            text(list,"Point at each ring in the glasses and pinch. Open your hand between targets.",16,GRAY,-1,20);
+            text(list,step < 0 ? "Starting..." : step+" / 9 targets sampled",20,GREEN,-1,24);
+            detailLabel = text(list,detail,15,WHITE,-1,14);
+        } else {
+            text(list,results,15,WHITE,-1,18);
+            text(list,"Error estimates how well the correction fits unseen targets. Save applies only the recommended method to this hand.",13,GRAY,-1,8);
+            if (best >= 0) primary("Save "+AIM[best],() -> {
+                pc.action("saveAim");
+                aim[side] = best;
+                go("remote");
+            });
+        }
+        button(this,"Cancel",48,10,() -> { pc.action("cancelAim"); go("settings"); });
     }
 
     private void predictionPage() {
@@ -305,6 +394,8 @@ final class RemotePanel extends LinearLayout {
                 pc.action(page+value);
                 if (page.equals("height")) height = value;
                 if (page.equals("overlay")) overlay = value;
+                if (page.equals("targets")) targets = value;
+                if (page.equals("depth")) depth = value;
                 if (page.equals("warp")) warp = value;
                 go("settings");
             });
@@ -439,6 +530,11 @@ final class RemotePanel extends LinearLayout {
             tab.setSelected(i == mode);
             if (i == 1 && !supported) { tab.setEnabled(false); tab.setAlpha(.35f); }
         }
+        if (desktopMode() && !pc.connected()) {
+            text(this,"PC input paused. VR controls stay off until you choose Beam or Hands.",16,GRAY,0,18);
+            if (!pc.busy()) primary("Keyboard & mouse",() -> pair(mode));
+            return;
+        }
         if (mode == 3) {
             keyboardPage();
             return;
@@ -446,23 +542,44 @@ final class RemotePanel extends LinearLayout {
         detailLabel = text(this,mode == 2 ? "Hold to drag  ·  Two fingers to scroll" : detail,13,GRAY,32,5);
         detailLabel.setGravity(Gravity.CENTER);
         pad = add(this,new RemotePad(pc,mode),0,4);
-        if (mode == 2) {
+        if (mode == 0) {
+            TextView beam = button(this,"Center Beam",50,8,() -> pc.action("centerBeam"));
+            beam.setTextColor(ORANGE);
+        } else if (mode == 2) {
             LinearLayout clicks = line(this,54,8);
-            button(clicks,"Left click",0,0,() -> click(-5));
-            button(clicks,"Right click",0,10,() -> click(-6));
+            mouseButton(clicks,"Left click",0,pad.left);
+            mouseButton(clicks,"Right click",10,pad.right);
         }
         LinearLayout quick = line(this,66,16);
-        TextView center = button(quick,"Recenter",0,0,() -> pc.action("center"));
+        TextView center = button(quick,"Recenter View",0,0,() -> pc.action("center"));
+        center.setTextSize(13);
         TextView steam = button(quick,"SteamVR",0,8,() -> pc.action("steam"));
+        if (desktopMode()) { steam.setEnabled(false); steam.setAlpha(.35f); }
         sound = button(quick,muted ? "Unmute" : "Mute",0,8,() -> pc.action("mute"));
         center.setCompoundDrawables(null,glyph(6,WHITE),null,null);
         steam.setCompoundDrawables(null,glyph(7,WHITE),null,null);
         sound.setCompoundDrawables(null,glyph(8,WHITE),null,null);
     }
 
-    private void click(int code) {
-        pc.send(code,1);
-        pc.send(code,0);
+    private void mouseButton(LinearLayout row, String title, int gap, PadButton input) {
+        // Keep click activation for keyboard/accessibility, but touch needs both edges.
+        TextView key = button(row,title,0,gap,() -> input.tap(SystemClock.uptimeMillis()));
+        key.setOnTouchListener((view,event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    view.setPressed(input.press(SystemClock.uptimeMillis()));
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (view.isPressed()) {
+                        if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) input.cancel();
+                        else input.release(SystemClock.uptimeMillis());
+                        view.setPressed(false);
+                    }
+                    break;
+            }
+            return true;
+        });
     }
 
     private void keyboardPage() {

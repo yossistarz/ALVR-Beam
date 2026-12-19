@@ -19,13 +19,15 @@ namespace Avtl
 
         static void CheckBeam()
         {
+            CheckStick();
             var edges = new List<int>();
             var controls = new BeamInput((side, value) =>
             {
                 Require(side == 1, "Beam pointer emitted a left trigger");
                 edges.Add(value);
             });
-            var panel = new PhonePanel(null, null, null, null, null, new OverlayState());
+            int viewResets = 0;
+            var panel = new PhonePanel(null, null, null, () => viewResets++, null, new OverlayState());
             panel.SetInput(controls);
             panel.UpdateConnection("Test", Tracking.Position, true, true, false, "test", "test", "Streaming", null);
             var canvas = GameObject.Find("Beam Pro");
@@ -36,6 +38,18 @@ namespace Avtl
                 Require(pad, "No tap target on the streaming panel");
                 var pointer = new PointerEventData(events.GetComponent<EventSystem>());
                 var basis = Quaternion.Euler(16, 10, -3);
+                var headPose = new Pose(new Vector3(.2f,1.6f,-.4f),Quaternion.Euler(-15,48,5));
+                controls.ReplayPointer(Quaternion.identity,0);
+                controls.ReplayPointer(basis,0,headPose);
+                Require(Quaternion.Angle(controls.BeamRay.rotation,headPose.rotation) > 10,"Expected off-center pointer");
+                ExecuteEvents.Execute(GameObject.Find("Center Beam"),pointer,ExecuteEvents.pointerClickHandler);
+                controls.ReplayPointer(basis,0,headPose);
+                Require(viewResets == 0 && controls.BeamRay.position == headPose.position &&
+                    Quaternion.Angle(controls.BeamRay.rotation,headPose.rotation) < .1f,
+                    "Center Beam must align to the current head pose without resetting the view");
+                ExecuteEvents.Execute(GameObject.Find("Recenter View"),pointer,ExecuteEvents.pointerClickHandler);
+                Require(viewResets == 1,"Recenter View did not invoke the full reset");
+                controls.CenterPointer();
                 controls.ReplayPointer(basis, 0);
                 ExecuteEvents.Execute(pad.gameObject, pointer, ExecuteEvents.pointerDownHandler);
                 ExecuteEvents.Execute(pad.gameObject, pointer, ExecuteEvents.pointerUpHandler);
@@ -91,6 +105,82 @@ namespace Avtl
             }
         }
 
+        static void CheckStick()
+        {
+            var edges = new List<int>();
+            var axes = new List<Vector3>();
+            var input = new BeamInput((side,value) => edges.Add(value),
+                (x,y,touch) => axes.Add(new Vector3(x,y,touch)));
+            var turn = Quaternion.Euler(0,3,0);
+            input.ReplayPointer(turn,0);
+            input.ReplayPointer(turn,3.4f);
+            Require(input.RightAim != null && edges.Count == 0 && axes.Count == 0,
+                "Stationary Beam must stay tracked without generating button events");
+            const long slide = 0x180017fffL;
+            input.ReadPad(slide);
+            input.ReplayPointer(turn,3.5f);
+            input.ReplayPointer(turn,5);
+            Require(input.RightAim != null && axes.Count == 1 && axes[0] == new Vector3(-1,1,1),
+                "Stationary thumbstick repeated or lost signed axes");
+            input.ReadPad(1L << 32);
+            input.ReplayPointer(turn,5.1f);
+            input.ReadPad(0);
+            input.ReplayPointer(turn,5.2f);
+            Require(axes.Count == 3 && axes[1] == Vector3.forward && axes[2] == Vector3.zero && edges.Count == 0,
+                "Centered contact, touch release or trigger isolation failed");
+            input.ReadPad(slide);
+            input.ReplayPointer(turn,5.3f);
+            input.Release();
+            input.ReadPad(slide);
+            input.ReplayPointer(turn,5.4f);
+            Require(axes.Count == 5 && axes[4] == Vector3.zero,"Tracking loss resumed a stale stick");
+            input.ReadPad(0);
+            input.ReadPad(slide);
+            input.ReplayPointer(turn,5.5f);
+            input.ReadPad(-1);
+            input.Touch(true);
+            input.Dashboard();
+            input.Sample(Quaternion.identity,Vector3.zero,turn,Vector3.zero);
+            Require(input.LeftAim == null && input.RightAim == null && edges.Count == 0 &&
+                axes.Count == 7 && axes[6] == Vector3.zero,"PC mode leaked a Beam pose, stick or trigger");
+            input.ReadPad(0);
+            input.ReplayPointer(turn,6);
+            input.Touch(true);
+            float now = Time.realtimeSinceStartup;
+            input.ReadPad(slide);
+            input.ReplayPointer(turn,now+.1f);
+            Require(input.Pressed(1) && axes[7] == new Vector3(-1,1,1),"Stick movement interrupted the trigger");
+            input.ReadPad(1L << 32);
+            input.ReplayPointer(turn,now+.2f);
+            Require(input.Pressed(1) && axes[8] == Vector3.forward,"Centered stick interrupted the trigger");
+            input.Touch(false);
+            input.ReadPad(0);
+            input.ReplayPointer(turn,now+.3f);
+            Require(axes.Count == 10 && axes[9] == Vector3.zero && edges.Count == 2 &&
+                edges[0] == 1 && edges[1] == 0,"Combined gesture must release both inputs exactly once");
+        }
+
+        static void CheckDesktopHands()
+        {
+            var edges = new List<int>();
+            var input = new BeamInput((side,value) => edges.Add(2*side+value)) { ReplaySide = -1 };
+            input.ReplayHands(Vector3.zero,Quaternion.identity);
+            Require(input.Left != null && input.Right != null,"Both tracked hands should be available");
+            input.PinchReplay = true;
+            input.ReplayHands(Vector3.zero,Quaternion.identity);
+            Require(input.Pressed(0) && input.Pressed(1),"Both pinches should be active");
+            input.ReadPad(-1);
+            input.Sample(Quaternion.identity,Vector3.zero,Quaternion.identity,Vector3.zero);
+            Require(input.Left == null && input.Right == null && !input.Pressed(0) && !input.Pressed(1) && edges.Count == 4,
+                "Desktop mode did not release hands");
+            input.ReadPad(0);
+            input.ReplayHands(Vector3.zero,Quaternion.identity);
+            Require(input.Left == null && input.Right == null && edges.Count == 4,"Held pinch crossed desktop mode");
+            input.PinchReplay = false;
+            input.ReplayHands(Vector3.zero,Quaternion.identity);
+            Require(input.Left != null && input.Right != null,"Open hands did not resume after desktop mode");
+        }
+
         static void CheckHandAim(BeamInput input, int side, Vector3 head, Quaternion rotation)
         {
             var joints = side == 0 ? input.Left : input.Right;
@@ -101,15 +191,67 @@ namespace Avtl
             var q = root.rotation * Quaternion.AngleAxis(-45 * sign, Vector3.up) *
                 Quaternion.AngleAxis(-90 * sign, Vector3.forward);
             var p = root.position + q * new Vector3(.04f * sign, -.02f, -.13f);
-            Require(Vector3.Distance(ray.position, head + rotation * Vector3.forward * .56f) < .0001f &&
+            Require(Vector3.Distance(ray.position, head + rotation * Vector3.forward * .49f) < .0001f &&
                 Vector3.Distance(Eye.Mirror(p), ray.position) < .0001f &&
                 Vector3.Dot(Eye.Mirror(q * Vector3.back), rotation * Vector3.forward) > .9999f &&
                 Vector3.Dot(ray.rotation * Vector3.forward, rotation * Vector3.forward) > .9999f,
-                $"Hand {side} SteamVR and local aim must follow both fingers, not the sideways palm");
+                $"Hand {side} SteamVR and local aim must follow the wrist and knuckles");
+        }
+
+        static void CheckCalibration()
+        {
+            var head = new Pose(new Vector3(.1f,1.6f,-.1f),Quaternion.Euler(5,27,0));
+            var start = head.position + head.rotation * new Vector3(.1f,-.12f,.46f);
+            var hand = new HandAim();
+            var trial = new HandCalibration(1);
+            trial.Observe(head,hand,0);
+            var distances = new HashSet<int>();
+            for (int i = 0; i < HandCalibration.Count; i++)
+            {
+                var target = trial.Target;
+                distances.Add(Mathf.RoundToInt(Vector3.Dot(target - head.position,head.rotation * Vector3.forward)*10));
+                var expected = HandAim.Angles(Quaternion.Inverse(head.rotation) * (target - start));
+                // A consistent bias should be correctable; the closing twitch should not be fitted.
+                for (int frame = 0; frame < 22; frame++)
+                {
+                    double now = i*.4 + frame*.016;
+                    bool close = frame >= 18;
+                    var native = new Pose(start,head.rotation *
+                        Quaternion.Euler(-expected.y + 3,expected.x + 7 + (close ? 4 : 0),0));
+                    hand.Sample(1,head.position,head.rotation,start - Vector3.forward*.09f,start,native,close,now);
+                    trial.Observe(head,hand,now);
+                    Require(trial.Step == (close ? i+1 : i), "A held pinch counted multiple targets");
+                }
+                Require(hand.Rays[0].PinchShift > 3, "Pre-pinch movement was not measured");
+                if (trial.Done)
+                {
+                    Require(trial.Best == 0 && distances.Count == 3 &&
+                        Vector2.Distance(trial.Offset(0),new Vector2(-7,3)) < .05f,
+                        "Calibration failed to identify the consistent hand pointer bias");
+                    hand.Select(HandMethod.Native,trial.Offset(0));
+                    var adjusted = hand.Corrected(head.rotation);
+                    Require(Vector3.Angle(adjusted.rotation * Vector3.forward,target - adjusted.position) < .1f,
+                        "Calibration did not correct native aim in the recentered frame");
+                }
+            }
+            hand.Sample(1,head.position,head.rotation,start - Vector3.forward*.09f,start,null,false,10);
+            Require(hand.Active == HandMethod.Ergonomic, "Missing native aim must use the ergonomic ray");
+            hand.Select(HandMethod.HeadAssisted,Vector2.zero);
+            var axis = head.rotation * Vector3.forward;
+            Require(Vector3.Angle(axis,hand.Corrected(head.rotation).rotation * Vector3.forward) <
+                Vector3.Angle(axis,hand.Rays[1].Ray.rotation * Vector3.forward), "Head assist did not steer toward head direction");
+            var history = new AimHistory();
+            history.Step(Pose.identity,false,0);
+            history.Step(new Pose(Vector3.zero,Quaternion.Euler(0,4,0)),true,.06);
+            Require(Quaternion.Angle(history.Ray.rotation,Quaternion.identity) < .1f, "Pinch twitch changed selection");
+            history.Step(new Pose(Vector3.right*.06f,Quaternion.Euler(0,15,0)),true,.08);
+            Require(history.Ray.position.x > .05f,"Pinch stabilization blocked intentional drag");
         }
 
         static void CheckHands(Camera camera, Texture2D readback)
         {
+            CheckDesktopHands();
+            CheckCalibration();
             var edges = new List<int>();
             var input = new BeamInput((hand, state) => edges.Add(hand*2 + state));
             var overlay = new InputOverlay(camera.transform);
@@ -131,6 +273,13 @@ namespace Avtl
                     dot++;
                 }
             Require(dot > 0, "Beam cursor is missing");
+            input.Touch(true);
+            overlay.Update(input, Vector3.zero, Quaternion.identity, showTargets:false);
+            Require(!camera.GetComponentInChildren<MeshRenderer>().enabled && input.RightAim != null && input.Pressed(1),
+                "Hidden Beam target must not reappear on click or disable the trigger");
+            overlay.Update(input, Vector3.zero, Quaternion.identity, showTargets:true);
+            Require(camera.GetComponentInChildren<MeshRenderer>().enabled, "Restoring Beam target failed");
+            input.Release();
             overlay.Hide();
             Require(!camera.GetComponentInChildren<MeshRenderer>().enabled && input.RightAim != null,
                 "Hiding local cues must not stop the controller");
@@ -143,7 +292,7 @@ namespace Avtl
                 input.ReplayHands(Vector3.zero, Quaternion.identity);
                 Require(input.LeftAim == null && input.RightAim == null, "Hands created a Touch controller");
                 var joints = side == 0 ? input.Left : input.Right;
-                Require(joints.Length == 26 && Mathf.Abs(joints[1].position.y + .095f) < .0001f,
+                Require(joints.Length == 26 && Vector3.Distance(joints[1].position, Vector3.back * .40f) < .0001f,
                     "Incorrect OpenXR wrist position");
                 CheckHandAim(input, side, Vector3.zero, Quaternion.identity);
                 overlay.Update(input, Vector3.zero, Quaternion.identity);
@@ -162,7 +311,20 @@ namespace Avtl
                     }
                 Require(cursor > 0 && outline > 5 && outline < readback.width*readback.height*.05f && fill < 15,
                     $"Hand {side} cursor={cursor} outline={outline} opaque={fill}");
+                var openPinch = input.PinchPoint(side);
                 input.PinchReplay = true;
+                input.ReplayHands(Vector3.zero, Quaternion.identity);
+                Require(input.Pressed(side) && Vector3.Distance(input.PinchPoint(side), openPinch) > .03f,
+                    "Asymmetric fingertip motion must close the pinch");
+                overlay.Update(input, Vector3.zero, Quaternion.identity, showTargets:false);
+                var mesh = camera.GetComponentInChildren<MeshFilter>().sharedMesh;
+                Require(camera.GetComponentInChildren<MeshRenderer>().enabled && mesh.vertexCount > 0 &&
+                    Array.TrueForAll(mesh.colors32, color => color.a < 255),
+                    "Hidden targets must preserve the hand without the pinch dot");
+                overlay.Update(input, Vector3.zero, Quaternion.identity, showTargets:true);
+                Require(Array.Exists(mesh.colors32, color => color.a == 255) && input.Pressed(side),
+                    "Restoring the target must not interrupt a pinch");
+                CheckHandAim(input, side, Vector3.zero, Quaternion.identity);
                 var head = new Vector3(.1f, 1.6f, -.1f);
                 var orientation = Quaternion.Euler(18, -31, 8);
                 input.ReplayHands(head, orientation);
@@ -174,7 +336,28 @@ namespace Avtl
                     "Pinch must select once and release on loss");
                 overlay.Update(input, Vector3.zero, Quaternion.identity);
                 Require(!camera.GetComponentInChildren<MeshRenderer>().enabled, "Lost hand left a ghost");
+                input.PinchReplay = false;
+                input.ReplayTracked = true;
+                var reacquired = Quaternion.Euler(0, 1, 0);
+                input.ReplayHands(Vector3.zero, reacquired);
+                CheckHandAim(input, side, Vector3.zero, reacquired);
+                Require(edges.Count == 2, "Reacquiring an open hand triggered a selection");
             }
+            edges.Clear();
+            Require(input.Calibrate(1), "Could not start calibration with tracked hands");
+            input.PinchReplay = true;
+            input.ReplayHands(Vector3.zero,Quaternion.identity);
+            Require(input.Left == null && input.Right == null && edges.Count == 0,
+                "Calibration forwarded a hand skeleton or trigger to the PC");
+            input.Calibration.Observe(Pose.identity,new HandAim(),0);
+            overlay.Update(input,Vector3.zero,Quaternion.identity,false);
+            Require(camera.GetComponentInChildren<MeshRenderer>().enabled,"Calibration target hidden by target visibility");
+            input.EndCalibration();
+            input.ReplayHands(Vector3.zero,Quaternion.identity);
+            Require(input.Right == null && edges.Count == 0, "Calibration exit leaked a held pinch");
+            input.PinchReplay = false;
+            input.ReplayHands(Vector3.zero,Quaternion.identity);
+            Require(input.Right != null && edges.Count == 0,"Open hand did not restore tracking");
             overlay.Dispose();
             Debug.Log("AVTL TEST: Two hand replays, independent pinch, loss, outline and cursor passed");
         }
