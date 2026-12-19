@@ -221,6 +221,47 @@ namespace Avtl
                 var left = new Eye {rotation = Quaternion.identity, position = Vector3.left * .032f};
                 var right = new Eye {rotation = Quaternion.identity, position = Vector3.right * .032f};
                 for (int i = 0; i < 4; i++) left.angles[i] = right.angles[i] = Mathf.Atan(projection[i]*1.1f);
+                var poll = new FramePoll();
+                int lateReads = 0;
+                int Late(IntPtr _, out StereoFrame result)
+                {
+                    lateReads++;
+                    result = new StereoFrame { left = left, right = right };
+                    return 23;
+                }
+                int Empty(IntPtr _, out StereoFrame result) { result = default; return 0; }
+                poll.Begin(1,FrameTiming.Retry,IntPtr.Zero,Empty);
+                Require(poll.BeforeRender(1,IntPtr.Zero,Late) == 23 && poll.Current.left.position == left.position,
+                    "Frame decoded between Update and render was lost");
+                poll.BeforeRender(1,IntPtr.Zero,Late);
+                poll.Begin(2,FrameTiming.Retry,IntPtr.Zero,Late);
+                poll.BeforeRender(2,IntPtr.Zero,Late);
+                poll.Begin(3,FrameTiming.Retry,IntPtr.Zero,Empty);
+                poll.BeforeRender(4,IntPtr.Zero,Late);
+                poll.Begin(5,FrameTiming.Retry,IntPtr.Zero,Empty);
+                poll.BeforeRender(5,IntPtr.Zero,Empty);
+                Require(lateReads == 2 && poll.LateChecks == 2 && poll.LateFrames == 1 &&
+                    poll.Current.right.position == right.position, "Duplicate ticket or lost metadata on late poll");
+                int newest = 24, reads = 0;
+                int Latest(IntPtr _, out StereoFrame result)
+                {
+                    reads++;
+                    result = new StereoFrame { left = left, right = right };
+                    result.left.position.z = result.right.position.z = newest;
+                    return newest;
+                }
+                Require(poll.Begin(6,FrameTiming.Latest,IntPtr.Zero,Latest) == 0 && reads == 0,
+                    "First motion latched the stale image in Update");
+                newest = 25;
+                Require(poll.BeforeRender(6,IntPtr.Zero,Latest) == 25 && poll.Current.left.position.z == 25 &&
+                    poll.Current.right.position.z == 25 && poll.BeforeRender(6,IntPtr.Zero,Latest) == 0 && reads == 1,
+                    "First motion must submit only the newest stereo pair");
+                poll.Begin(7,FrameTiming.Latest,IntPtr.Zero,Latest);
+                Require(poll.BeforeRender(7,IntPtr.Zero,Empty) == 0 && poll.Current.right.position.z == 25,
+                    "Busy renderer must preserve the previous image");
+                poll.Begin(8,FrameTiming.Normal,IntPtr.Zero,Empty);
+                Require(poll.BeforeRender(8,IntPtr.Zero,Latest) == 0 && reads == 1,
+                    "Fast response off unexpectedly polled at render time");
                 var shown = new StereoFrame();
                 int held = 0;
                 for (int frame = 0; frame < 120; frame++)

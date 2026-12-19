@@ -29,6 +29,7 @@ final class RemotePanel extends LinearLayout {
     private static final int WHITE = 0xfffafafe, GRAY = 0xffb8bbc7, TILE = 0xff272932;
     private static final int ORANGE = 0xffff8156, GREEN = 0xff66deb2, NIGHT = 0xff14151b;
     private static final String[] MODES = {"Beam","Hands","Touchpad","Keyboard"};
+    private static final String[] PREDICTION = {"Off","Measure only","Light","Balanced","Strong"};
     private static final String[] HEIGHT = {"Low","Eye"}, OVERLAY = {"Auto","Show","Hide"},
         WARP = {"Rotation","2 m","Off"};
     private final PcControls pc;
@@ -41,7 +42,8 @@ final class RemotePanel extends LinearLayout {
     private String tracking, detail = "", page, returnPage;
     private boolean hands, muted;
     private int mode, height, overlay, warp, pending = -1;
-    private TextView deviceLabel, trackingLabel, detailLabel, sound, resumeButton, gear;
+    private TextView deviceLabel, trackingLabel, detailLabel, sound, resumeButton, gear, responseLabel;
+    private String responseDetail = "Freshest frame at movement start";
     private PhoneKeyboard keyboard;
     private RemotePad pad;
 
@@ -133,7 +135,7 @@ final class RemotePanel extends LinearLayout {
         return content;
     }
 
-    private void row(LinearLayout parent, String title, String detail, String state, boolean on, Runnable click) {
+    private TextView row(LinearLayout parent, String title, String detail, String state, boolean on, Runnable click) {
         LinearLayout bar = line(parent,68,6);
         surface(bar,TILE,15);
         bar.setPadding(dp(14),0,dp(12),0);
@@ -142,9 +144,9 @@ final class RemotePanel extends LinearLayout {
         labels.setGravity(Gravity.CENTER_VERTICAL);
         text(labels,title,15,WHITE,-1,0).setTypeface(Typeface.DEFAULT_BOLD);
         TextView subtitle = text(labels,detail,12,GRAY,-1,3);
-        if (title.equals("Bluetooth devices")) deviceLabel = subtitle;
         text(bar,state+"  ›",13,on ? GREEN : ORANGE,-1,6);
         bar.setOnClickListener(v -> click.run());
+        return subtitle;
     }
 
     private void go(String target) {
@@ -152,13 +154,17 @@ final class RemotePanel extends LinearLayout {
         drawPage();
     }
 
-    void update(String tracking, String detail, boolean hands, boolean muted) {
+    void update(String tracking, String detail, boolean hands, boolean muted, int checks, int frames) {
         this.tracking = tracking;
         this.detail = detail;
         this.muted = muted;
         if (trackingLabel != null) trackingLabel.setText(tracking);
         if (detailLabel != null && mode < 2) detailLabel.setText(detail);
         if (sound != null) sound.setText(muted ? "Unmute" : "Mute");
+        if (checks > 0) {
+            responseDetail = frames+"/"+checks+" pre-render reads found a frame";
+            if (responseLabel != null && pc.eager()) responseLabel.setText(responseDetail);
+        }
         if (this.hands != hands) {
             this.hands = hands;
             if (mode < 2) {
@@ -203,12 +209,13 @@ final class RemotePanel extends LinearLayout {
         dismissKeyboard();
         if (pad != null) pad.cancel();
         pad = null;
-        deviceLabel = trackingLabel = detailLabel = sound = resumeButton = gear = null;
+        deviceLabel = trackingLabel = detailLabel = sound = resumeButton = gear = responseLabel = null;
         removeAllViews();
         switch (page) {
             case "remote": remote(); break;
             case "settings": case "setup": settingsPage(); break;
             case "pair": pairPage(); break;
+            case "prediction": predictionPage(); break;
             case "access": case "glasses": case "bluetooth": permissionPage(); break;
             case "end":
                 title("End stream?");
@@ -244,12 +251,20 @@ final class RemotePanel extends LinearLayout {
         String state = pc.connected() ? "On" : pc.busy() ? "Connecting" : pc.needsReset() ? "Reset" :
             pc.paired() ? "Resume" : "Pair";
         row(list,"Keyboard & mouse","Send input to "+name,state,pc.connected(),() -> pair(-1));
-        row(list,"Bluetooth devices",pc.peripherals(),"Manage",false,() -> permission("bluetooth"));
+        deviceLabel = row(list,"Bluetooth devices",pc.peripherals(),"Manage",false,() -> permission("bluetooth"));
+        if (!first) {
+            row(list,"Mouse prediction","Experimental · mouse and touchpad",
+                pc.connected() && !pc.motionSupported() ? "Update PC" : PREDICTION[pc.prediction()],
+                pc.motionSupported() && pc.prediction() > 0,() -> go("prediction"));
+            responseLabel = row(list,"Fast response",pc.eager() ? responseDetail : "Freshest frame at movement start",
+                pc.eager() ? "On" : "Off",pc.eager(),
+                () -> { pc.setEager(!pc.eager()); drawPage(); });
+        }
         if (first) text(list,"No accessories? Pair PC input to use the phone keyboard and touchpad.",13,GRAY,-1,10);
         text(list,"ANDROID PERMISSIONS",12,GRAY,-1,22);
         boolean glasses = Settings.canDrawOverlays(activity), win = accessibility();
         row(list,"Keep glasses on","Display over other apps",glasses ? "On" : "Set up",glasses,() -> permission("glasses"));
-        row(list,"Windows key","Accessibility",win ? "On" : "Set up",win,() -> permission("access"));
+        row(list,"Win & Alt shortcuts","Accessibility",win ? "On" : "Set up",win,() -> permission("access"));
         if (!first) {
             text(list,"GLASSES",12,GRAY,-1,22);
             row(list,"Pointer height","Beam controller",HEIGHT[height],false,() -> go("height"));
@@ -260,6 +275,25 @@ final class RemotePanel extends LinearLayout {
             settings.edit().putBoolean("setup",true).apply();
             go("remote");
         });
+    }
+
+    private void predictionPage() {
+        title("Mouse prediction");
+        LinearLayout list = scroll();
+        text(list,"Measure only compares predictions against real movements without moving the pointer ahead. See results in the PC companion.",14,GRAY,-1,16);
+        text(list,"Light, Balanced and Strong can move the real PC pointer ahead by up to 8, 16 or 24 ms. Overshoot is possible. Prediction stops for clicks and drags.",14,GRAY,-1,12);
+        if (pc.connected() && !pc.motionSupported())
+            text(list,"Update ALVR Beam Streamer to use prediction. Input is currently unmodified.",14,ORANGE,-1,12);
+        for (int i = 0; i < PREDICTION.length; i++) {
+            int value = i;
+            boolean selected = pc.prediction() == i;
+            TextView option = button(list,PREDICTION[i]+(selected ? "   ✓" : ""),49,8,() -> {
+                pc.setPrediction(value);
+                go("settings");
+            });
+            if (selected) option.setTextColor(ORANGE);
+        }
+        button(this,"Back",48,10,() -> go("settings"));
     }
 
     private void choices(String title, String[] options, int selected) {
@@ -286,10 +320,10 @@ final class RemotePanel extends LinearLayout {
 
     private void permissionPage() {
         boolean win = page.equals("access"), bt = page.equals("bluetooth");
-        title(bt ? "Bluetooth devices" : win ? "Windows key" : "Keep glasses on");
+        title(bt ? "Bluetooth devices" : win ? "Win & Alt shortcuts" : "Keep glasses on");
         LinearLayout list = scroll();
         String message = bt ? "Put the keyboard or mouse in pairing mode. In Bluetooth settings, choose Pair new device, then select it. Return here when done."
-            : win ? "Choose ALVR Beam - Windows key in Android Accessibility. This allows the service to observe key events. It filters Windows shortcuts only while the paired stream is in focus. It does not read the screen or save keystrokes."
+            : win ? "Choose ALVR Beam - Win & Alt shortcuts in Android Accessibility. This allows the service to observe key events. Win, Alt+Tab, Alt+Shift+Tab and Alt+Esc go to your PC only while the paired stream is in focus. It does not read the screen or save keystrokes."
             : "Allow ALVR Beam to display over other apps so your glasses can keep streaming while you use the phone. PC input pauses when you leave ALVR Beam.";
         text(list,message,16,GRAY,-1,24);
         boolean on = win ? accessibility() : !bt && Settings.canDrawOverlays(activity);

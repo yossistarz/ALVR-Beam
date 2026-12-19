@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.ComponentModel;
 using System.IO;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -8,11 +9,72 @@ namespace Avtl;
 
 internal readonly record struct InputEvent(int Kind, int Code, int Value);
 
-internal sealed class PcInput(Action<InputEvent> deliver) : IDisposable
+internal sealed class PcInput(Action<InputEvent> deliver, Action<string>? report = null) : IDisposable
 {
     // Wire format: two big-endian signed integers. Positive codes are Android
     // hardware keys. -8 carries one committed Unicode scalar, not a virtual key.
     private readonly HashSet<int> down = new();
+    private MousePrediction? mouse;
+    private int source = -1, strength;
+
+    private void Move(Vector2 delta)
+    {
+        if (delta != Vector2.Zero) deliver(new(-2, (int)delta.X, (int)delta.Y));
+    }
+
+    // Negotiated TLS motion record: -10, source:u8, strength:u8, count:u16,
+    // then count * (uptime_ms:u32, dx:i16, dy:i16), all big endian.
+    internal static int MotionBytes(int header)
+    {
+        int count = header & 0xffff;
+        if ((header >> 24) is not (0 or 1) || ((header >> 16) & 255) is < 1 or > 4 ||
+            count is < 1 or > 64) throw new InvalidDataException("Invalid mouse history header");
+        return count * 8;
+    }
+
+    internal void Motion(int header, ReadOnlySpan<byte> samples, Performance? timing)
+    {
+        if (samples.Length != MotionBytes(header)) throw new InvalidDataException("Incomplete mouse history");
+        int nextSource = header >> 24, nextStrength = (header >> 16) & 255;
+        if (source != nextSource || strength != nextStrength)
+        {
+            if (mouse != null) Move(mouse.Settle());
+            if (source != nextSource) mouse = null;
+            source = nextSource;
+            strength = nextStrength;
+        }
+        mouse ??= new MousePrediction();
+        bool dragging = down.Contains(-5) || down.Contains(-6) || down.Contains(-7);
+        Vector2 total = default;
+        for (int i = 0; i < samples.Length;)
+        {
+            uint time = BinaryPrimitives.ReadUInt32BigEndian(samples[i..]);
+            Vector2 delta = default;
+            do
+            {
+                delta += new Vector2(BinaryPrimitives.ReadInt16BigEndian(samples[(i+4)..]),
+                    BinaryPrimitives.ReadInt16BigEndian(samples[(i+6)..]));
+                i += 8;
+            } while (i < samples.Length && BinaryPrimitives.ReadUInt32BigEndian(samples[i..]) == time);
+            total += delta;
+            if (!dragging) mouse.Sample(time,delta);
+        }
+        Move(dragging ? total : mouse.Apply(total,strength,timing));
+        if (mouse.Report(Environment.TickCount64) is string stats) report?.Invoke(stats);
+    }
+
+    internal void StopMotion(bool disabled)
+    {
+        if (mouse == null) return;
+        Move(mouse.Settle(disabled ? 0u : strength == MousePrediction.Measure ? 52u : 24u));
+        if (disabled)
+        {
+            mouse = null;
+            source = -1;
+            report?.Invoke("");
+        }
+        else if (mouse.Report(Environment.TickCount64, idle:true) is string stats) report?.Invoke(stats);
+    }
 
     internal static int VirtualKey(int key) => key switch
     {
@@ -35,6 +97,14 @@ internal sealed class PcInput(Action<InputEvent> deliver) : IDisposable
     {
         int code = BinaryPrimitives.ReadInt32BigEndian(packet);
         int value = BinaryPrimitives.ReadInt32BigEndian(packet[4..]);
+        // Never move the pointer after losing focus, or carry a lead through a click.
+        if (code == -1)
+        {
+            mouse = null;
+            source = -1;
+            report?.Invoke("");
+        }
+        else if (mouse != null && code != 0) Move(mouse.Settle());
         switch (code)
         {
             case 0: return; // heartbeat

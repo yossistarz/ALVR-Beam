@@ -10,6 +10,89 @@ namespace Avtl;
 
 public class InputTests
 {
+    private static readonly Performance Timing = new(72, 76, 40);
+
+    [Fact]
+    public void MeasureModeKeepsBatchesIntactAndScoresWithoutMovingAhead()
+    {
+        var events = new List<InputEvent>();
+        var stats = new List<string>();
+        using var receiver = new PcInput(events.Add,stats.Add);
+        for (int t = 0; t < 180; t += 8)
+        {
+            receiver.Motion(0x10002,[.. Event(t,-2 << 16 | 2), .. Event(t+4,-4 << 16 | 3)],Timing);
+            Assert.Equal(new InputEvent(-2,-6,5),events[^1]);
+        }
+        int count = events.Count;
+        receiver.StopMotion(false);
+        Assert.Equal(count,events.Count);
+        Assert.Contains("Measure only",stats[0]);
+        Assert.Throws<InvalidDataException>(() => receiver.Motion(0x10002, Event(1,1),Timing));
+        foreach (int header in new[] {0x10000,0x10041,0x50001,0x2010001})
+            Assert.Throws<InvalidDataException>(() => PcInput.MotionBytes(header));
+    }
+
+    [Fact]
+    public void SteadyMovementGetsBoundedLeadAndStopsSettleTheOriginalCounts()
+    {
+        int Run(int mode, Performance? timing)
+        {
+            var prediction = new MousePrediction();
+            var actual = new System.Numerics.Vector2(8,0);
+            int total = 0, peak = 0;
+            for (int n = 0; n < 60; n++)
+            {
+                prediction.Sample(unchecked((uint)(n*8-160)),actual);
+                var move = prediction.Apply(actual,mode,timing);
+                total += (int)move.X;
+                Assert.Equal(0,move.Y);
+                if (n < 3) Assert.Equal(actual,move);
+                int lead = total - (n+1)*8;
+                Assert.InRange(lead,0,12);
+                peak = Math.Max(peak,lead);
+            }
+            Assert.Equal(480,total+prediction.Settle(24).X);
+            Assert.Equal(System.Numerics.Vector2.Zero,prediction.Settle(24));
+            return peak;
+        }
+        Assert.Equal(0,Run(MousePrediction.Strong,null));
+        Assert.Equal(0,Run(MousePrediction.Measure,Timing));
+        int light = Run(MousePrediction.Light,Timing);
+        int balanced = Run(MousePrediction.Balanced,Timing);
+        int strong = Run(MousePrediction.Strong,Timing);
+        Assert.True(light > 0 && light < balanced && balanced < strong);
+        Assert.True(Run(MousePrediction.Strong,new(72,20,40)) < strong);
+    }
+
+    [Fact]
+    public void ReversalsClicksAndDragNeverKeepAnOutstandingPrediction()
+    {
+        var history = new List<InputEvent>();
+        using var pc = new PcInput(history.Add);
+        int X() => history.Where(e => e.Kind == -2).Sum(e => e.Code);
+        void Move(int t, int dx) => pc.Motion(0x40001,Event(t,dx << 16),Timing);
+        for (int i = 0; i < 40; i++) Move(i*8,6);
+        Assert.True(X() > 240);
+        Move(320,-5);
+        Assert.Equal(235,X());
+        for (int i = 1; i <= 40; i++) Move(320+i*8,-6);
+        Assert.True(X() < -5);
+        pc.Receive(Event(-5,1));
+        Assert.Equal(-5,X());
+        Assert.Equal(new InputEvent(1,-5,1),history[^1]);
+        for (int i = 1; i <= 40; i++) {
+            Move(640+i*8,7);
+            Assert.Equal(-5+i*7,X());
+        }
+        pc.Receive(Event(-5,0));
+        for (int i = 1; i <= 40; i++) Move(960+i*8,7);
+        Assert.True(X() > 555);
+        int before = X();
+        pc.Receive(Event(-1,0));
+        pc.StopMotion(false);
+        Assert.Equal(before,X());
+    }
+
     static byte[] Event(int kind, int value)
     {
         var packet = new byte[8];
@@ -96,7 +179,7 @@ public class InputTests
             server.Decide(approve);
         };
 
-        async Task<int> Exchange(byte mode, byte[] identity, bool press = false)
+        async Task<int> Exchange(byte mode, byte[] identity, bool press = false, bool history = false)
         {
             using var client = new TcpClient();
             await client.ConnectAsync((IPEndPoint)listener.LocalEndpoint, stop);
@@ -104,12 +187,22 @@ public class InputTests
             var serve = server.Serve(remote, IPAddress.Loopback, cert, stop);
             using var tls = new SslStream(client.GetStream(), false, (_, presented, _, _) =>
                 presented != null && presented.GetRawCertData().SequenceEqual(cert.RawData));
-            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions {TargetHost = "localhost"}, stop);
+            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions {
+                TargetHost = "localhost", ApplicationProtocols = history ? [InputServer.MotionProtocol] : null
+            }, stop);
             byte[] hello = [mode, ..identity];
             await tls.WriteAsync(hello, stop);
             if (mode == 1 && approve) await tls.WriteAsync(new byte[] {1}, stop);
             var ack = new byte[1];
             await tls.ReadExactlyAsync(ack, stop);
+            if (history && ack[0] == 1)
+            {
+                Assert.Equal(InputServer.MotionProtocol,tls.NegotiatedApplicationProtocol);
+                byte[] data = [.. Event(-10,0x1010002), .. Event(55,3 << 16), .. Event(63,5 << 16),
+                    .. Event(-11,0), .. Event(-2,0xffff)];
+                await tls.WriteAsync(data.AsMemory(0,13),stop);
+                await tls.WriteAsync(data.AsMemory(13),stop);
+            }
             if (press && ack[0] == 1)
             {
                 var packet = Event(29, 1);
@@ -132,6 +225,9 @@ public class InputTests
             Assert.Empty(events);
             Assert.Equal(1, await Exchange(2, secret, true));
             Assert.Equal(new[] {new InputEvent(1, 'A', 1), new InputEvent(1, 'A', 0)}, events);
+            events.Clear();
+            Assert.Equal(1, await Exchange(2, secret, history:true));
+            Assert.Equal(new[] {new InputEvent(-2,8,0), new InputEvent(-2,0,-1)},events);
             server.Forget();
             Assert.Equal(0, await Exchange(2, secret));
         }

@@ -274,8 +274,7 @@ void avtl_track(const AlvrPose* pose, const float* velocity, const float* angula
     alvr_send_tracking(ns, motions, count, hands, nullptr);
 }
 
-int avtl_acquire(void* texture, AlvrViewParams* views) {
-    std::lock_guard<std::mutex> guard(frameLock);
+static int acquireLocked(void* texture, AlvrViewParams* views) {
     if (pending || !decoding) return 0;
     if (failed) return -1;
     if (!alvr_get_frame(&timestamp, &pending)) return 0;
@@ -299,6 +298,16 @@ int avtl_acquire(void* texture, AlvrViewParams* views) {
     views[1] = next[1];
     destination = static_cast<GLuint>(reinterpret_cast<uintptr_t>(texture));
     return ++generation;
+}
+
+int avtl_acquire(void* texture, AlvrViewParams* views) {
+    std::lock_guard<std::mutex> guard(frameLock);
+    return acquireLocked(texture, views);
+}
+
+int avtl_try_acquire(void* texture, AlvrViewParams* views) {
+    std::unique_lock<std::mutex> guard(frameLock, std::try_to_lock);
+    return guard.owns_lock() ? acquireLocked(texture, views) : 0;
 }
 
 void (*avtl_renderer())(int) { return render; }

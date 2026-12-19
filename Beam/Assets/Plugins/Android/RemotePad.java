@@ -90,6 +90,7 @@ final class RemotePad extends View {
                 invalidate();
                 if (mode == 0) pc.action("down");
                 else {
+                    if (pc.eager()) requestUnbufferedDispatch(e);
                     startX = x = e.getX();
                     startY = y = e.getY();
                     moved = multiple = false;
@@ -115,14 +116,21 @@ final class RemotePad extends View {
                 } else {
                     if (!moved && !drag && Math.hypot(e.getX()-startX,e.getY()-startY) < slop) break;
                     moved = true;
-                    dx += (e.getX()-x)*3/scale;
-                    dy += (e.getY()-y)*3/scale;
-                    int mx = Math.round(dx), my = Math.round(dy);
-                    if (mx != 0 || my != 0) pc.send(-2,(mx << 16) | (my & 0xffff));
-                    dx -= mx;
-                    dy -= my;
-                    x = e.getX();
-                    y = e.getY();
+                    int count = e.getHistorySize();
+                    MouseBatch moves = pc.batch(count+1,true,drag);
+                    for (int i = 0; i <= count; i++) {
+                        float nx = i < count ? e.getHistoricalX(i) : e.getX();
+                        float ny = i < count ? e.getHistoricalY(i) : e.getY();
+                        dx += (nx-x)*3/scale;
+                        dy += (ny-y)*3/scale;
+                        int mx = Math.round(dx), my = Math.round(dy);
+                        moves.add(i < count ? e.getHistoricalEventTime(i) : e.getEventTime(),mx,my);
+                        dx -= mx;
+                        dy -= my;
+                        x = nx;
+                        y = ny;
+                    }
+                    pc.move(moves);
                 }
                 break;
             case MotionEvent.ACTION_UP:

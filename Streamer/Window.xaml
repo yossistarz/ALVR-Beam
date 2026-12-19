@@ -56,6 +56,7 @@
             </DockPanel>
             <TextBlock Name="Notice" Foreground="#FFAD86" TextWrapping="Wrap"/>
             <TextBlock Name="Statistics" FontSize="15" Foreground="#89EBC3" Margin="0,5"/>
+            <TextBlock Name="MouseStats" Visibility="Collapsed" TextWrapping="Wrap" Foreground="#DADDE8" Margin="0,3"/>
             <Separator Background="#37383F"/>
             <TextBlock Text="HOST DETAILS" Foreground="#BCBCC3" FontWeight="SemiBold" Margin="0,12,0,6"/>
             <TextBlock Name="Details" TextWrapping="Wrap" FontSize="14"/>
