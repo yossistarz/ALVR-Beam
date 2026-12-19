@@ -19,13 +19,22 @@ public sealed class Host : IDisposable
     private readonly ConcurrentDictionary<string, (IPEndPoint Peer, long Time)> waiting = new();
     private UdpClient? advertiser;
     private volatile IPAddress? streamingPeer;
+    private sealed record VideoReply(string Status, long ReceivedAt);
+    private volatile VideoReply video = new(VideoProbe.Waiting,0);
+    private string server = Guid.NewGuid().ToString("N");
+    private bool verifying, restarting;
+    public bool AutomaticCompatibility { get; private set; } = true;
+    public event Action<string>? VideoStatus;
     public bool IsStreaming(IPAddress ip) => ip.Equals(streamingPeer);
     public volatile bool GameActive;
 
     public event Action<Client[]>? Clients;
     public event Action<Performance>? Metrics;
 
-    public Host() : this(8082) { }
+    public Host(bool automaticCompatibility = true) : this(8082)
+    {
+        AutomaticCompatibility = automaticCompatibility;
+    }
 
     internal Host(int port)
     {
@@ -47,11 +56,32 @@ public sealed class Host : IDisposable
         var query = Encoding.ASCII.GetBytes(Discovery.Query);
         var view = Encoding.ASCII.GetBytes(Discovery.View);
         var reply = Encoding.UTF8.GetBytes(Discovery.Prefix + Environment.MachineName);
+        long nextRefresh = 0;
         while (!stop.IsCancellationRequested)
         {
             var request = await udp.ReceiveAsync(stop).ConfigureAwait(false);
             if (request.Buffer.AsSpan().SequenceEqual(query))
                 await udp.SendAsync(reply, request.RemoteEndPoint, stop).ConfigureAwait(false);
+            else if (VideoProbe.Request(request.Buffer) is string probe)
+            {
+                var snapshot = video;
+                long now = Environment.TickCount64;
+                bool stale = snapshot.Status != VideoProbe.Waiting && snapshot.Status != VideoProbe.Busy &&
+                    now - snapshot.ReceivedAt > 2500;
+                string status = stale ? VideoProbe.Waiting : snapshot.Status;
+                await udp.SendAsync(Encoding.ASCII.GetBytes(probe + " " + status),request.RemoteEndPoint,stop)
+                    .ConfigureAwait(false);
+                if (stale && now >= nextRefresh)
+                {
+                    nextRefresh = now + 1000;
+                    try { await Send("GetSession",stop).ConfigureAwait(false); }
+                    catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+                    {
+                        // Never advertise a stale success when the local driver has gone away.
+                        System.Diagnostics.Trace.TraceWarning("ALVR session refresh failed: " + ex.Message);
+                    }
+                }
+            }
             else if (request.Buffer.AsSpan().SequenceEqual(view) && IsStreaming(request.RemoteEndPoint.Address))
                 await udp.SendAsync(Encoding.ASCII.GetBytes(GameActive ? Discovery.Game : Discovery.Desktop),
                     request.RemoteEndPoint, stop).ConfigureAwait(false);
@@ -71,7 +101,11 @@ public sealed class Host : IDisposable
     public async Task Watch(CancellationToken stop)
     {
         try { await WatchSession(stop); }
-        finally { streamingPeer = null; }
+        finally
+        {
+            streamingPeer = null;
+            SetVideoStatus(VideoProbe.Waiting,"Waiting for ALVR video settings.");
+        }
     }
 
     private async Task WatchSession(CancellationToken stop)
@@ -81,6 +115,8 @@ public sealed class Host : IDisposable
         using var socket = new ClientWebSocket();
         socket.Options.SetRequestHeader("X-ALVR", "true");
         await socket.ConnectAsync(new Uri($"ws://127.0.0.1:{http.BaseAddress!.Port}/api/events"), stop);
+        server = Guid.NewGuid().ToString("N");
+        restarting = false;
         await Send("GetSession", stop);
         byte[] buffer = new byte[1024 * 512];
         while (socket.State == WebSocketState.Open)
@@ -94,25 +130,87 @@ public sealed class Host : IDisposable
                 if (result.MessageType == WebSocketMessageType.Close) return;
                 length += result.Count;
             } while (!result.EndOfMessage);
-            Handle(buffer.AsMemory(0, length));
+            var changes = Handle(buffer.AsMemory(0, length));
+            if (changes != null)
+            {
+                await Send(new { SetValues = changes.Select(change => change.ToRequest()) },stop);
+                // SetValues can return HTTP 200 even when ALVR rejects the path.
+                await Send("GetSession",stop);
+            }
         }
     }
 
-    internal void Handle(ReadOnlyMemory<byte> message)
+    public async Task SetAutomaticCompatibility(bool enabled, CancellationToken stop)
+    {
+        AutomaticCompatibility = enabled;
+        verifying = false;
+        SetVideoStatus(VideoProbe.Waiting,"Checking ALVR video settings.");
+        await Send("GetSession",stop);
+    }
+
+    private void SetVideoStatus(string status, string message)
+    {
+        video = new(status,Environment.TickCount64);
+        VideoStatus?.Invoke(message);
+    }
+
+    private VideoSetting[]? CheckVideo(JsonElement session, Client[] clients)
+    {
+        if (restarting) return null;
+        if (clients.Any(c => c.State != "Disconnected"))
+        {
+            SetVideoStatus(VideoProbe.Busy,"Video settings locked during a connection.");
+            return null;
+        }
+        VideoCompatibility plan;
+        try { plan = VideoCompatibility.Inspect(session); }
+        catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or
+            FormatException or InvalidDataException)
+        {
+            SetVideoStatus(VideoProbe.Blocked,"Cannot verify ALVR video settings: " + ex.Message);
+            return null;
+        }
+        if (plan.Changes.Length == 0)
+        {
+            string message = verifying ? "Beam video settings applied and verified." : "Beam video settings verified.";
+            verifying = false;
+            if (plan.NeedsRestart) message += " ALVR may restart SteamVR once on connection.";
+            SetVideoStatus(VideoProbe.Ready(server,plan.SourceLimit,plan.NeedsRestart),message);
+            return null;
+        }
+        if (!AutomaticCompatibility || verifying)
+        {
+            SetVideoStatus(VideoProbe.Blocked,verifying
+                ? "ALVR did not confirm the changes. Check the active Dashboard, then toggle compatibility to retry."
+                : "Set encoded width to 1920 per eye or less and disable foveated encoding and HDR.");
+            return null;
+        }
+        verifying = true;
+        SetVideoStatus(VideoProbe.Waiting,"Applying Beam video settings and checking the result.");
+        return plan.Changes;
+    }
+
+    internal VideoSetting[]? Handle(ReadOnlyMemory<byte> message)
     {
         using var json = JsonDocument.Parse(message);
         var evt = json.RootElement.GetProperty("event_type");
         switch (evt.GetProperty("id").GetString())
         {
             case "Session":
-                var clients = evt.GetProperty("data").GetProperty("client_connections");
+                var session = evt.GetProperty("data");
+                var clients = session.GetProperty("client_connections");
                 var list = clients.EnumerateObject().Select(c => new Client(c.Name,
                     c.Value.GetProperty("current_ip").GetString(), c.Value.GetProperty("trusted").GetBoolean(),
                     c.Value.GetProperty("connection_state").GetString()!,
                     c.Value.TryGetProperty("display_name", out var name) ? name.GetString() : null)).ToArray();
                 IPAddress.TryParse(list.FirstOrDefault(c => c.Trusted && c.State == "Streaming")?.Address, out var address);
                 streamingPeer = address;
+                var changes = CheckVideo(session,list);
                 Clients?.Invoke(list);
+                return changes;
+            case "ServerRequestsSelfRestart":
+                restarting = true;
+                SetVideoStatus(VideoProbe.Waiting,"ALVR is restarting SteamVR. Waiting for the new driver.");
                 break;
             case "StatisticsSummary":
                 var stats = evt.GetProperty("data");
@@ -120,6 +218,7 @@ public sealed class Host : IDisposable
                     stats.GetProperty("total_latency_ms").GetDouble(), stats.GetProperty("video_mbits_per_sec").GetDouble()));
                 break;
         }
+        return null;
     }
 
     public Task UpdateClient(Client client, bool trust, CancellationToken stop) =>

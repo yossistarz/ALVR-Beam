@@ -20,6 +20,7 @@ namespace Avtl
         static void CheckBeam()
         {
             CheckStick();
+            CheckManualConnection();
             var edges = new List<int>();
             var controls = new BeamInput((side, value) =>
             {
@@ -97,6 +98,29 @@ namespace Avtl
                     }
                 }
                 Debug.Log("AVTL TEST: Beam UI quick-tap press/release and grip replay passed");
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(canvas);
+                UnityEngine.Object.DestroyImmediate(events);
+            }
+        }
+
+        static void CheckManualConnection()
+        {
+            bool chosen = false;
+            var panel = new PhonePanel(null,null,null,null,null,new OverlayState());
+            panel.UpdateConnection("Test",Tracking.Rotation,false,false,false,"192.0.2.1",null,null,
+                "No compatibility reply.",() => chosen = true);
+            var canvas = GameObject.Find("Beam Pro");
+            var events = GameObject.Find("Touch");
+            try
+            {
+                var fallback = GameObject.Find("Connect anyway");
+                Require(fallback && !chosen,"Missing or automatic compatibility bypass");
+                ExecuteEvents.Execute(fallback,new PointerEventData(events.GetComponent<EventSystem>()),
+                    ExecuteEvents.pointerClickHandler);
+                Require(chosen,"Manual connection was not selectable");
             }
             finally
             {

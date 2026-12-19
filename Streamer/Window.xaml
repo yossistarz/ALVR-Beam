@@ -45,6 +45,13 @@
                 <TextBlock Name="Detail" FontSize="14" Foreground="#DEDEE4" TextWrapping="Wrap"/>
             </StackPanel>
         </Border>
+        <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+            <CheckBox Name="Compatibility" Foreground="#F6F6F8" FontWeight="SemiBold"
+                      Click="ChangeCompatibility" Content="Automatic compatibility"
+                      ToolTip="When ALVR is idle, limit Beam video to 1920 pixels per eye and disable foveated encoding and HDR."/>
+            <TextBlock Name="VideoInfo" Margin="0,4,0,0" Foreground="#BCBCC3" TextWrapping="Wrap"
+                       Text="Waiting for ALVR video settings."/>
+        </StackPanel>
         <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
             <DockPanel Margin="0,0,0,8">
                 <Button Name="Forget" DockPanel.Dock="Right" Content="Unpair input" Click="ForgetInput" Visibility="Collapsed"/>

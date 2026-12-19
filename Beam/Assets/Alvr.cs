@@ -137,6 +137,8 @@ namespace Avtl
         public RenderTexture Video { get; private set; }
         public string Message { get; private set; }
         public bool Running { get; private set; }
+        public bool RestartRequested { get; private set; }
+        bool checkedVideo;
         public bool Muted { get; private set; }
         public float LastFrame { get; private set; }
         IntPtr texture;
@@ -152,8 +154,9 @@ namespace Avtl
             Hostname = Encoding.UTF8.GetString(text, 0, (int)alvr_hostname(text) - 1);
         }
 
-        public void Connect(IPAddress target)
+        public void Connect(IPAddress target, bool videoVerified)
         {
+            checkedVideo = videoVerified;
             avtl_select_host(Discovery.HostNumber(target));
             Message = "";
             Running = true;
@@ -188,10 +191,18 @@ namespace Avtl
                         if (size > (ulong)text.Length) return "ALVR returned an oversized status message.";
                         Message = Encoding.UTF8.GetString(text, 0, (int)alvr_hud_message(text) - 1);
                         Debug.Log($"[AVTL] {Message}");
+                        // ALVR 20.14.1 exposes ServerControlPacket::Restarting only as a HUD event.
+                        if (Message.Contains("The streamer is restarting"))
+                        {
+                            RestartRequested = true;
+                            return null;
+                        }
                         break;
                     case 2:
                         if (width > 4096)
                             return $"Video width {width} exceeds the Beam Pro decoder limit. In ALVR set Transcoding view resolution to 1920 per eye.";
+                        if (checkedVideo && width > VideoProbe.MaxEyeWidth * 2)
+                            return "ALVR video width changed after the compatibility check. Check the PC and retry.";
                         if (width <= 0 || height <= 0 || width > SystemInfo.maxTextureSize || height > SystemInfo.maxTextureSize)
                             return "Unsupported video resolution. Lower the resolution on the PC.";
                         Video = new RenderTexture(width, height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);

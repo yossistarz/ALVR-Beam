@@ -32,6 +32,7 @@ namespace Avtl
         readonly RectTransform panel;
         readonly Text brand;
         readonly Action scan, end, recenter, audio;
+        Action connectAnyway;
         readonly Action<IPAddress> connect;
         readonly OverlayState visibility;
         readonly List<KeyValuePair<IPAddress,string>> hosts = new List<KeyValuePair<IPAddress,string>>();
@@ -421,11 +422,13 @@ namespace Avtl
         }
 
         public void UpdateConnection(string device, Tracking mode, bool active, bool streaming,
-            bool silent, string ip, string hostname, string current, string fault)
+            bool silent, string ip, string hostname, string current, string fault, Action fallback = null)
         {
             tracking.text = mode == Tracking.None ? "Connect glasses  /  Waiting for tracking" :
                 device + (mode == Tracking.Position ? "  /  6DoF" : "  /  3DoF");
-            bool changed = running != active || live != streaming || muted != silent || error != fault || status != current;
+            bool changed = running != active || live != streaming || muted != silent || error != fault ||
+                status != current || connectAnyway != fallback;
+            connectAnyway = fallback;
             running = active;
             live = streaming;
             if (!live) glassesOnly = false;
@@ -465,7 +468,8 @@ namespace Avtl
                 Label(panel, "Unable to stream", 0, -340, 50, Ink, true);
                 Label(panel, error, 0, -90, 29, Muted, false, 630, 350);
                 if (address != null) Button("Retry " + address, 190, () => connect(IPAddress.Parse(address)), true);
-                Button("Back to PCs", 324, end);
+                if (connectAnyway != null) Button("Connect anyway", 324, connectAnyway);
+                Button("Back to PCs", connectAnyway == null ? 324 : 458, end);
                 return;
             }
             if (running)
@@ -478,8 +482,9 @@ namespace Avtl
                 {
                     Label(panel, status, 0, -370, 52, Ink, true);
                     Label(panel, address, 0, -260, 36, Muted);
-                    Label(panel, client, 0, -90, 46, Accent, true);
-                    Label(panel, "In ALVR Beam Streamer, match this ID and choose Trust & connect.", 0, 50, 29, Muted);
+                    if (client != null) Label(panel, client, 0, -90, 46, Accent, true);
+                    Label(panel, client == null ? "Keep ALVR Beam Streamer and SteamVR open on the PC." :
+                        "In ALVR Beam Streamer, match this ID and choose Trust & connect.", 0, 50, 29, Muted);
                     Button("Cancel", 310, end);
                 }
                 return;

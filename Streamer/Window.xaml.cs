@@ -15,7 +15,9 @@ namespace Avtl;
 public partial class StreamerWindow : Window
 {
     private readonly CancellationTokenSource stop = new();
-    private readonly Host host = new();
+    private static readonly string ManualVideo = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AVTL","manual-video");
+    private readonly Host host = new(!File.Exists(ManualVideo));
     private readonly SteamScene scene = new();
     private readonly InputServer input;
     private Task? inputTask;
@@ -26,6 +28,8 @@ public partial class StreamerWindow : Window
     public StreamerWindow()
     {
         InitializeComponent();
+        Compatibility.IsChecked = host.AutomaticCompatibility;
+        host.VideoStatus += message => VideoInfo.Text = message;
         input = new InputServer(host.IsStreaming, PcIdentity.Load, PcIdentity.PairingFile, WindowsInput.Send);
         input.Status += (message, pending) => Dispatcher.InvokeAsync(() => InputStatus(message, pending));
         input.MouseStats += text => Dispatcher.InvokeAsync(() =>
@@ -53,6 +57,7 @@ public partial class StreamerWindow : Window
 
     private async void Start(object sender, RoutedEventArgs args)
     {
+        if (DashboardCount() > 1) Notice.Text = "Multiple ALVR Dashboards are running. Keep only one open before connecting.";
         var ips = NetworkInterface.GetAllNetworkInterfaces()
             .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
             .SelectMany(n => n.GetIPProperties().UnicastAddresses)
@@ -61,6 +66,28 @@ public partial class StreamerWindow : Window
         inputTask = ServeInput();
         try { await Task.WhenAll(Discover(), Watch(), inputTask); }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+    }
+
+    private async void ChangeCompatibility(object sender, RoutedEventArgs e)
+    {
+        bool enabled = Compatibility.IsChecked == true;
+        Compatibility.IsEnabled = false;
+        try
+        {
+            if (enabled) File.Delete(ManualVideo);
+            else
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(ManualVideo)!);
+                File.WriteAllText(ManualVideo,"");
+            }
+            await host.SetAutomaticCompatibility(enabled,stop.Token);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or HttpRequestException or TaskCanceledException)
+        {
+            Compatibility.IsChecked = host.AutomaticCompatibility;
+            VideoInfo.Text = "Cannot confirm video settings: " + ex.Message;
+        }
+        finally { Compatibility.IsEnabled = true; }
     }
 
     private async Task ServeInput()
@@ -189,10 +216,52 @@ public partial class StreamerWindow : Window
         }
     }
 
+    private static int DashboardCount()
+    {
+        var dashboards = Process.GetProcessesByName("ALVR Dashboard");
+        foreach (var dashboard in dashboards) dashboard.Dispose();
+        return dashboards.Length;
+    }
+
     private void Steam(object sender, RoutedEventArgs e) => Launch("steam://rungameid/250820");
     private void Dashboard(object sender, RoutedEventArgs e)
     {
+        if (DashboardCount() != 0)
+        {
+            Notice.Text = "ALVR Dashboard is already running. Use the open window instead of launching another copy.";
+            return;
+        }
         var file = Path.Combine(AppContext.BaseDirectory, "ALVR", "ALVR Dashboard.exe");
+        var paths = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "openvr","openvrpaths.vrpath");
+        try
+        {
+            if (File.Exists(paths))
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllBytes(paths));
+                if (doc.RootElement.TryGetProperty("external_drivers",out var drivers) &&
+                    drivers.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var driver in drivers.EnumerateArray())
+                    {
+                        string? dir = driver.GetString();
+                        if (string.IsNullOrEmpty(dir) || !Path.IsPathFullyQualified(dir)) continue;
+                        if (Path.GetFullPath(Path.Combine(dir,"ALVR Dashboard.exe")).Equals(file,StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        if (File.Exists(Path.Combine(dir,"bin","win64","driver_alvr_server.dll")))
+                        {
+                            Notice.Text = $"Another ALVR installation is registered. Open its Dashboard in {dir} to keep that profile.";
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException)
+        {
+            Notice.Text = "Cannot verify the registered ALVR installation: " + ex.Message;
+            return;
+        }
         if (File.Exists(file)) Launch(file);
         else Notice.Text = "Place the extracted ALVR 20.14.1 Windows streamer in the ALVR folder beside this application.";
     }

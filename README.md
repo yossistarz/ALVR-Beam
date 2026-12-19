@@ -20,12 +20,20 @@ run.bat
 
 1. `run.bat` opens the Windows companion. Open **ALVR Dashboard 20.14.1**, register its SteamVR driver if necessary, and start SteamVR. Use only one Dashboard installation at a time.
 2. Install `Build\ALVR-Beam.apk` on the Beam Pro. With a previously authorized Android device, use `adb -s DEVICE install -r Build\ALVR-Beam.apk`. An update requires the same signing key.
-3. Connect the glasses, launch **ALVR Beam** from **MyGlasses**, and choose your PC on the same trusted LAN. Match the client ID before trusting it on Windows. For a Beam Pro, start with H.264 at **1920 pixels per eye**. Wider streams can exceed the hardware decoder limit.
+3. Connect the glasses, launch **ALVR Beam** from **MyGlasses**, and choose your PC on the same trusted LAN. The Beam checks the PC's video settings before starting ALVR. Match the client ID before trusting it on Windows.
 4. For PC control, compare the code and confirm on **both** devices. Use the phone keyboard or touchpad without accessories, or pair peripherals in Android Bluetooth settings. The gear opens permissions, pointer height, overlay and stabilization. [Try the offline UI mock](mock/remote.html) by opening it locally in a browser.
 
 **Privacy:** Head and hand poses go to the selected PC. Keyboard and mouse input use a separate paired TLS link while the app is focused. Optional Accessibility filtering forwards physical Win and Alt shortcuts (including Alt+Tab, Alt+Shift+Tab and Alt+Esc); it does not request screen content. Optional display-over-other-apps permission lets XREAL keep the glasses active when the phone switches apps. Discovery uses UDP 9946 and input uses TCP 9946, in addition to ALVR's own network requirements. Do not expose these services to the internet.
 
 Hardware support depends on the XREAL runtime. Positional tracking and hands require compatible hardware; rotation-only tracking is the fallback. Phone text uses Windows Unicode input, which some raw-input games may ignore.
+
+### Automatic compatibility
+
+Update **both** apps for this feature. By default the Windows companion checks the active ALVR 20.14.1 profile on startup and on settings changes. When ALVR is idle it caps oversized **transcoding** widths at 1920 pixels per eye (automatic height), turns off foveated encoding and HDR, and checks the result. It does not edit the SteamVR render settings, bitrate, preferred refresh rate, prediction or client trust. In **Scale** mode the Beam limits its suggested eye size only when needed; this also affects the effective render size if the render setting itself uses Scale.
+
+ALVR settings are shared across headsets and persist after closing the companion. Uncheck **Automatic compatibility** on Windows to manage the profile yourself; the Beam will still check it. No settings are written during an active connection. If ALVR requests a restart, the Beam waits for the companion to verify the new session and retries once. Keep just one ALVR Dashboard open.
+
+If the companion does not reply, **Connect anyway** explicitly skips the check for that attempt. Use this with a legacy or standalone server only after checking its video settings. A busy or incompatible PC does not offer this bypass. The Beam still rejects unsupported streams, including widths over 4096 pixels across both eyes.
 
 ### Remote modes
 

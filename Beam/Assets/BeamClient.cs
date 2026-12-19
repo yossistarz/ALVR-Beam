@@ -22,6 +22,9 @@ namespace Avtl
         PhonePanel phone;
         TextMesh hud;
         UdpClient scan, approval;
+        VideoProbe probe;
+        string confirmedServer;
+        bool retried, offerManual;
         Alvr alvr;
         BeamInput input;
         InputOverlay overlay;
@@ -84,9 +87,9 @@ namespace Avtl
 
         void Refresh()
         {
-            bool running = alvr != null && alvr.Running;
+            bool running = probe != null || alvr?.Running == true;
             phone.UpdateConnection(device, mode, running, live, alvr?.Muted == true,
-                selected?.ToString(), running ? alvr.Hostname : null, status, error);
+                selected?.ToString(), alvr?.Hostname, status, error, offerManual ? ConnectAnyway : (Action)null);
             bool calibrating = live && mode != Tracking.None && input.Calibration != null;
             hud.gameObject.SetActive(!live || mode == Tracking.None || calibrating);
             hud.transform.localPosition = calibrating ? new Vector3(0,.30f,2) : Vector3.forward * 2;
@@ -98,6 +101,7 @@ namespace Avtl
 
         void Scan()
         {
+            offerManual = false;
             scan?.Dispose();
             scan = null;
             hosts.Clear();
@@ -148,6 +152,84 @@ namespace Avtl
         void Connect(IPAddress ip)
         {
             selected = ip;
+            retried = false;
+            confirmedServer = null;
+            CheckVideo();
+        }
+
+        void CheckVideo()
+        {
+            offerManual = false;
+            scan?.Dispose();
+            scan = null;
+            error = null;
+            if (mode == Tracking.None) { Fail("Connect your glasses and wait for tracking."); return; }
+            probe = new VideoProbe(confirmedServer);
+            try { approval = new UdpClient(0); }
+            catch (SocketException e) { Fail("Cannot check PC video settings: " + e.Message); return; }
+            status = retried ? "Restarting SteamVR" : "Checking PC video";
+            nextNotice = 0;
+            deadline = Time.unscaledTime + (retried ? 75 : 5);
+            Refresh();
+        }
+
+        void PollVideo()
+        {
+            float now = Time.unscaledTime;
+            try
+            {
+                if (now >= nextNotice)
+                {
+                    byte[] data = Encoding.ASCII.GetBytes(probe.Query);
+                    approval.Send(data,data.Length,new IPEndPoint(selected,Discovery.Port));
+                    nextNotice = now + .5f;
+                }
+                for (int i = 0; i < 8 && approval.Available > 0; i++)
+                {
+                    IPEndPoint sender = null;
+                    byte[] data = approval.Receive(ref sender);
+                    if (!sender.Address.Equals(selected) || sender.Port != Discovery.Port || data.Length > 112) continue;
+                    bool first = !probe.Responded;
+                    probe.Receive(Encoding.ASCII.GetString(data));
+                    if (probe.Error != null) { Fail(probe.Error); return; }
+                    if (probe.Server != null)
+                    {
+                        confirmedServer = probe.Server;
+                        int limit = probe.SourceLimit;
+                        probe = null;
+                        StartConnection(limit);
+                        return;
+                    }
+                    if (first && probe.Responded && !retried)
+                    {
+                        deadline = now + 45;
+                        status = "Waiting for ALVR";
+                        Refresh();
+                    }
+                }
+            }
+            catch (SocketException e)
+            {
+                Fail("Video compatibility check failed: " + e.Message);
+                return;
+            }
+            if (now < deadline) return;
+            offerManual = probe.CanSkip;
+            Fail(offerManual ? "No compatibility reply. Update or open ALVR Beam Streamer. Connect anyway skips the video check."
+                : "ALVR is not ready. Check SteamVR and the active ALVR Dashboard on your PC.");
+        }
+
+        void ConnectAnyway()
+        {
+            if (!offerManual) return;
+            offerManual = false;
+            try { approval = new UdpClient(0); }
+            catch (SocketException e) { Debug.LogWarning("Companion notifications unavailable: " + e.Message); }
+            StartConnection(0);
+        }
+
+        void StartConnection(int sourceLimit)
+        {
             if (mode == Tracking.None) { Fail("Connect your glasses and wait for tracking."); return; }
             if (alvr == null)
             {
@@ -178,18 +260,17 @@ namespace Avtl
                     for (int j = 0; j < 4; j++) eyes[i].angles[j] = Mathf.Atan(projections[i][j] * 1.10f);
                 }
                 XREALPlugin.SetTargetFrameRate((int)hz);
-                alvr = new Alvr(eyes, size.x, size.y, hz);
+                var suggested = size;
+                if (sourceLimit > 0 && size.x > sourceLimit)
+                    suggested = new Vector2Int(sourceLimit,Mathf.RoundToInt(size.y * (float)sourceLimit / size.x));
+                alvr = new Alvr(eyes, suggested.x, suggested.y, hz);
                 input = new BeamInput();
                 phone.SetInput(input);
                 Debug.Log($"[AVTL] {device} {size} per eye, {hz} Hz, SDK target {XREALPlugin.GetTargetFrameRate()}");
             }
-            scan?.Dispose();
-            scan = null;
             error = null;
-            alvr.Connect(ip);
+            alvr.Connect(selected,confirmedServer != null);
             nextNotice = 0;
-            try { approval = new UdpClient(0); }
-            catch (SocketException e) { Debug.LogWarning("Companion notifications unavailable: " + e.Message); }
             status = "Approve on your PC";
             deadline = Time.unscaledTime + 60;
             Refresh();
@@ -204,6 +285,7 @@ namespace Avtl
 
         void CloseStream()
         {
+            probe = null;
             phone?.StopPcInput();
             approval?.Dispose();
             approval = null;
@@ -368,6 +450,7 @@ namespace Avtl
         void Update()
         {
             Discover();
+            if (probe != null) { PollVideo(); return; }
             if (alvr == null || !alvr.Running) return;
             if (live)
             {
@@ -385,6 +468,19 @@ namespace Avtl
             string fault = alvr.Pump(!live || Time.realtimeSinceStartup - lastTracked < .1f,
                 live ? phone.FrameTiming : FrameTiming.Normal);
             if (fault != null) { Fail(fault); return; }
+            if (alvr.RestartRequested)
+            {
+                if (retried || confirmedServer == null || live)
+                {
+                    Fail("ALVR requested a restart. Automatic retries stopped. Check SteamVR before reconnecting.");
+                    return;
+                }
+                // Stop native reconnection until the companion sees a new, compatible driver.
+                CloseStream();
+                retried = true;
+                CheckVideo();
+                return;
+            }
             if (!live && alvr.LastFrame > 0)
             {
                 live = true;
@@ -420,7 +516,7 @@ namespace Avtl
         {
             if (!paused) { configured = false; return; }
             if (GlassesOnly) return;
-            if (alvr?.Running == true) Fail("Session paused. Reconnect to resume.");
+            if (probe != null || alvr?.Running == true) Fail("Session paused. Reconnect to resume.");
         }
 
         void OnDestroy()

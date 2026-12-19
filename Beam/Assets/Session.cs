@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -55,6 +56,62 @@ namespace Avtl
             foreach (char c in name)
                 if (!char.IsLetterOrDigit(c) && c != '-' && c != '_') return null;
             return name;
+        }
+    }
+
+    // Read-only status on the discovery port. A probe cannot change PC settings or grant trust.
+    public sealed class VideoProbe
+    {
+        const string Prefix = "AVTL/1 VIDEO ";
+        public const int MaxEyeWidth = 1920;
+        public const string Waiting = "WAIT", Busy = "BUSY", Blocked = "BLOCKED";
+        public readonly string Query = Prefix + Guid.NewGuid().ToString("N");
+        readonly string? previous;
+        public bool Retrying => previous != null;
+        public bool Responded { get; private set; }
+        public bool CanSkip => !Responded && !Retrying;
+        public string? Server { get; private set; }
+        public int SourceLimit { get; private set; }
+        public string? Error { get; private set; }
+
+        public VideoProbe(string? previous = null) { this.previous = previous; }
+
+        public static string? Request(byte[] data)
+        {
+            if (data.Length != Prefix.Length + 32) return null;
+            string text = Encoding.ASCII.GetString(data);
+            return text.StartsWith(Prefix,StringComparison.Ordinal) &&
+                Guid.TryParseExact(text.Substring(Prefix.Length),"N",out _) ? text : null;
+        }
+
+        public static string Ready(string server, int limit, bool needsRestart) =>
+            (needsRestart ? "RELOAD " : "READY ") + server + " " + limit.ToString(CultureInfo.InvariantCulture);
+
+        public void Receive(string reply)
+        {
+            if (!reply.StartsWith(Query+" ",StringComparison.Ordinal) || reply.Length > 112) return;
+            string status = reply.Substring(Query.Length+1);
+            if (status == Blocked) Error = "Check video compatibility in ALVR Beam Streamer on the PC.";
+            else if (status == Busy && !Retrying) Error = "ALVR is busy. Disconnect the other headset and retry.";
+            else if (status != Waiting && status != Busy)
+            {
+                var parts = status.Split(' ');
+                if (parts.Length != 3 || (parts[0] != "READY" && parts[0] != "RELOAD") ||
+                    !Guid.TryParseExact(parts[1],"N",out _) ||
+                    !int.TryParse(parts[2],NumberStyles.None,CultureInfo.InvariantCulture,out int limit) ||
+                    (limit != 0 && (limit < 32 || limit > 65535))) return;
+                if (parts[1] != previous)
+                {
+                    if (Retrying && parts[0] == "RELOAD")
+                        Error = "Video settings still need a restart. Check ALVR on the PC before retrying.";
+                    else
+                    {
+                        Server = parts[1];
+                        SourceLimit = limit;
+                    }
+                }
+            }
+            Responded = true;
         }
     }
 

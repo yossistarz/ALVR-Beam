@@ -13,6 +13,7 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <Compile Include="..\Beam\Assets\Session.cs" Link="Session.cs" />
     <Compile Include="..\Streamer\Host.cs" Link="Host.cs" />
+    <Compile Include="..\Streamer\VideoCompatibility.cs" Link="VideoCompatibility.cs" />
     <Compile Include="..\Streamer\InputServer.cs" Link="InputServer.cs" />
     <Compile Include="..\Streamer\PcInput.cs" Link="PcInput.cs" />
     <Compile Include="..\Streamer\MousePrediction.cs" Link="MousePrediction.cs" />

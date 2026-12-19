@@ -13,6 +13,164 @@ namespace Avtl;
 
 public class SessionTests
 {
+    static byte[] VideoSession(int width = 2144, bool foveated = true, bool hdr = true,
+        string state = "Disconnected", double? scale = null, int cachedWidth = 1920)
+    {
+        var session = new
+        {
+            client_connections = new { headset = new { current_ip = "127.0.0.1", trusted = true, connection_state = state } },
+            openvr_config = new { eye_resolution_width = cachedWidth, enable_foveated_encoding = false, enable_hdr = false },
+            session_settings = new { video = new
+            {
+                transcoding_view_resolution = new
+                {
+                    variant = scale.HasValue ? "Scale" : "Absolute", Scale = scale ?? 1,
+                    Absolute = new { width, height = new { set = true, content = 1216 } }
+                },
+                emulated_headset_view_resolution = new { Absolute = new { width = 2144 } },
+                preferred_fps = 90, foveated_encoding = new { enabled = foveated },
+                encoder_config = new { hdr = new { enable_hdr = hdr, server_overrides_enable_hdr = true } }
+            } }
+        };
+        return JsonSerializer.SerializeToUtf8Bytes(new { event_type = new { id = "Session", data = session } });
+    }
+
+    [Fact]
+    public void VideoGuardDefersDuringUseAndDoesNotRetryUnconfirmedWrites()
+    {
+        using var host = new Host();
+        using var manual = new Host(automaticCompatibility:false);
+        Assert.Null(manual.Handle(VideoSession()));
+        foreach (string state in new[] {"Connecting","Streaming","Disconnecting"})
+            Assert.Null(host.Handle(VideoSession(state:state)));
+        Assert.NotNull(host.Handle(VideoSession()));
+        Assert.Null(host.Handle(VideoSession()));
+        Assert.Null(host.Handle(VideoSession(1600,false,false)));
+        var correction = Assert.Single(host.Handle(VideoSession(1600,true,false))!);
+        Assert.Equal("foveated_encoding.enabled",correction.Field);
+        Assert.Equal(false,correction.Value);
+        Assert.Null(host.Handle(VideoSession(1600,false,false)));
+        host.Handle("""{"event_type":{"id":"ServerRequestsSelfRestart"}}"""u8.ToArray());
+        Assert.Null(host.Handle(VideoSession()));
+    }
+
+    [Fact]
+    public void OnlyAnUnansweredFirstVideoCheckAllowsManualFallback()
+    {
+        var probe = new VideoProbe();
+        probe.Receive(probe.Query+" READY broken 0");
+        Assert.True(probe.CanSkip);
+        Assert.Null(probe.Server);
+        probe.Receive(probe.Query+" "+VideoProbe.Waiting);
+        Assert.False(probe.CanSkip);
+        foreach (string refusal in new[] {VideoProbe.Busy,VideoProbe.Blocked})
+        {
+            var check = new VideoProbe();
+            check.Receive(check.Query+" "+refusal);
+            Assert.False(check.CanSkip);
+            Assert.NotNull(check.Error);
+            Assert.Null(check.Server);
+        }
+        Assert.False(new VideoProbe(Guid.NewGuid().ToString("N")).CanSkip);
+    }
+
+    [Fact]
+    public async Task VideoProbeRequiresTheRightAttemptAndARefreshedDriverAfterRestart()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var host = new Host();
+        using var listener = new UdpClient(new IPEndPoint(IPAddress.Loopback,0));
+        var advertise = host.Advertise(listener,timeout.Token);
+        using var beam = new UdpClient(0);
+        var endpoint = (IPEndPoint)listener.Client.LocalEndPoint!;
+        async Task Check(VideoProbe check)
+        {
+            await beam.SendAsync(Encoding.ASCII.GetBytes(check.Query),endpoint);
+            var packet = await beam.ReceiveAsync(timeout.Token);
+            check.Receive(Encoding.ASCII.GetString(packet.Buffer));
+        }
+        var probe = new VideoProbe();
+        await Check(probe);
+        Assert.True(probe.Responded);
+        Assert.Null(probe.Server);
+        host.Handle(VideoSession());
+        await Check(probe);
+        Assert.Null(probe.Server);
+        host.Handle(VideoSession(1920,false,false,cachedWidth:2144));
+        await Check(probe);
+        Assert.NotNull(probe.Server);
+        var retry = new VideoProbe(probe.Server);
+        retry.Receive(probe.Query+" "+VideoProbe.Ready(Guid.NewGuid().ToString("N"),0,false));
+        Assert.False(retry.Responded);
+        await Check(retry);
+        Assert.Null(retry.Server);
+        Assert.Null(retry.Error);
+        using var next = new Host();
+        await timeout.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => advertise);
+        using var nextTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var serving = next.Advertise(listener,nextTimeout.Token);
+        Assert.Null(next.Handle(VideoSession(2144,false,false,scale:1.25)));
+        await beam.SendAsync(Encoding.ASCII.GetBytes(retry.Query),endpoint);
+        retry.Receive(Encoding.ASCII.GetString((await beam.ReceiveAsync(nextTimeout.Token)).Buffer));
+        Assert.NotNull(retry.Server);
+        Assert.NotEqual(probe.Server,retry.Server);
+        Assert.Equal(1536,retry.SourceLimit);
+        var loop = new VideoProbe(probe.Server);
+        loop.Receive(loop.Query+" "+VideoProbe.Ready(retry.Server!,0,true));
+        Assert.NotNull(loop.Error);
+        Assert.Null(loop.Server);
+        await nextTimeout.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => serving);
+    }
+
+    [Fact]
+    public async Task DashboardCorrectsOnlyUnsafeVideoFieldsAndReadsBackBeforeReady()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = timeout.Token;
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var app = builder.Build();
+        var commands = Channel.CreateUnbounded<JsonElement>();
+        var confirmed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        app.UseWebSockets();
+        app.MapGet("/api/version",() => "20.14.1");
+        app.MapPost("/api/dashboard-request",async (HttpContext request) =>
+        {
+            var command = await request.Request.ReadFromJsonAsync<JsonElement>(token);
+            await commands.Writer.WriteAsync(command,token);
+        });
+        app.MapGet("/api/events",async (HttpContext ctx) =>
+        {
+            using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
+            await socket.SendAsync(VideoSession(),WebSocketMessageType.Text,true,token);
+            await confirmed.Task.WaitAsync(token);
+            await socket.SendAsync(VideoSession(1920,false,false),WebSocketMessageType.Text,true,token);
+            await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure,"",token);
+        });
+        await app.StartAsync(token);
+        using var host = new Host(new Uri(app.Urls.Single()).Port);
+        var status = new List<string>();
+        host.VideoStatus += status.Add;
+        var watch = host.Watch(token);
+        Assert.Equal("GetSession",(await commands.Reader.ReadAsync(token)).GetString());
+        var values = (await commands.Reader.ReadAsync(token)).GetProperty("SetValues").EnumerateArray()
+            .ToDictionary(item => string.Join(".",item.GetProperty("path").EnumerateArray()
+                .Select(part => part.GetProperty("Name").GetString())),item => item.GetProperty("value"));
+        Assert.Equal(4,values.Count);
+        Assert.Equal(1920,values["session_settings.video.transcoding_view_resolution.Absolute.width"].GetInt32());
+        Assert.False(values["session_settings.video.transcoding_view_resolution.Absolute.height.set"].GetBoolean());
+        Assert.False(values["session_settings.video.foveated_encoding.enabled"].GetBoolean());
+        Assert.False(values["session_settings.video.encoder_config.hdr.enable_hdr"].GetBoolean());
+        Assert.Equal("GetSession",(await commands.Reader.ReadAsync(token)).GetString());
+        Assert.DoesNotContain(status,s => s.Contains("verified"));
+        confirmed.SetResult();
+        await watch;
+        Assert.Contains(status,s => s.Contains("applied and verified"));
+        Assert.False(commands.Reader.TryRead(out _));
+    }
+
     [Fact]
     public void DashboardRestoresAutoOverlayAndOverridesSurviveGameTransitions()
     {
