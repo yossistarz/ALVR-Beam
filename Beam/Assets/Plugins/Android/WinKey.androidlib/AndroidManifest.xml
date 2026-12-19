@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.avtl.winkey">
     <application>
         <service android:name="com.avtl.beam.WinKeyService"
-                 android:label="ALVR Beam - Windows key"
+                 android:label="ALVR Beam - Win &amp; Alt shortcuts"
                  android:exported="true"
                  android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>

@@ -69,12 +69,48 @@ namespace Avtl
         }
     }
 
+    public enum FrameTiming { Normal, Retry, Latest }
+
+    // Keep scheduling state separate from the fixed native StereoFrame ABI.
+    public sealed class FramePoll
+    {
+        int scheduledAt = -1;
+        public int LateChecks { get; private set; }
+        public int LateFrames { get; private set; }
+        public StereoFrame Current;
+
+        public int Begin(int tick, FrameTiming timing, IntPtr texture, StereoFrame.Read read)
+        {
+            // At motion onset leave the waiting image in ALVR's latest-only queue.
+            // A newer frame can replace it right up to the pre-render callback.
+            if (timing == FrameTiming.Latest)
+            {
+                scheduledAt = tick;
+                return 0;
+            }
+            int ticket = Current.Acquire(texture, read);
+            scheduledAt = timing == FrameTiming.Retry && ticket == 0 ? tick : -1;
+            return ticket;
+        }
+
+        public int BeforeRender(int tick, IntPtr texture, StereoFrame.Read read)
+        {
+            if (scheduledAt != tick) return 0;
+            scheduledAt = -1;
+            LateChecks++;
+            int ticket = Current.Acquire(texture, read);
+            if (ticket > 0) LateFrames++;
+            return ticket;
+        }
+    }
+
     public sealed class Alvr : IDisposable
     {
         const string Core = "alvr_client_core", Bridge = "avtl";
         [DllImport(Bridge)] static extern void avtl_init(IntPtr vm, IntPtr context, int w, int h, float hz);
         [DllImport(Bridge)] static extern int avtl_poll(out int w, out int h);
         [DllImport(Bridge)] static extern int avtl_acquire(IntPtr target, out StereoFrame frame);
+        [DllImport(Bridge)] static extern int avtl_try_acquire(IntPtr target, out StereoFrame frame);
         [DllImport(Bridge)] static extern IntPtr avtl_renderer();
         [DllImport(Bridge)] static extern void avtl_stop_decoder();
         [DllImport(Bridge)] static extern void avtl_track(ref DevicePose pose, ref Vector3 velocity, ref Vector3 angular,
@@ -92,8 +128,11 @@ namespace Avtl
         readonly Eye[] views;
         readonly byte[] text = new byte[4096];
         static readonly StereoFrame.Read ReadFrame = avtl_acquire;
-        StereoFrame frame;
-        public StereoFrame Frame => frame;
+        static readonly StereoFrame.Read ReadLate = avtl_try_acquire;
+        readonly FramePoll frames = new FramePoll();
+        public StereoFrame Frame => frames.Current;
+        public int LateChecks => frames.LateChecks;
+        public int LateFrames => frames.LateFrames;
         public readonly string Hostname;
         public RenderTexture Video { get; private set; }
         public string Message { get; private set; }
@@ -135,7 +174,7 @@ namespace Avtl
             avtl_mute(Muted);
         }
 
-        public string Pump(bool acceptFrame)
+        public string Pump(bool acceptFrame, FrameTiming timing)
         {
             while (true)
             {
@@ -171,21 +210,32 @@ namespace Avtl
             }
             if (Video != null && acceptFrame)
             {
-                int ticket = frame.Acquire(texture, ReadFrame);
+                int ticket = Submit(frames.Begin(Time.frameCount, timing, texture, ReadFrame));
                 if (ticket < 0) return "GPU video import failed. Check the AVTL device log.";
-                if (ticket > 0)
-                {
-                    if (LastFrame == 0) Debug.Log("[AVTL] First decoded frame");
-                    GL.IssuePluginEvent(renderer, ticket);
-                    LastFrame = Time.unscaledTime;
-                }
             }
             return null;
+        }
+
+        int Submit(int ticket)
+        {
+            if (ticket > 0)
+            {
+                if (LastFrame == 0) Debug.Log("[AVTL] First decoded frame");
+                GL.IssuePluginEvent(renderer, ticket);
+                LastFrame = Time.unscaledTime;
+            }
+            return ticket;
+        }
+
+        public bool CheckLateFrame()
+        {
+            return Submit(frames.BeforeRender(Time.frameCount, texture, ReadLate)) >= 0;
         }
 
         void Stop()
         {
             if (!Running) return;
+            if (frames.LateChecks > 0) Debug.Log($"[AVTL] Fast response: {frames.LateFrames} late frames from {frames.LateChecks} checks");
             Running = false;
             alvr_pause();
             avtl_stop_decoder();

@@ -318,6 +318,11 @@ namespace Avtl
             input.Sample(origin, anchor - StandingHeight, orientation, position + StandingHeight);
             if (live)
             {
+                if (!alvr.CheckLateFrame())
+                {
+                    Fail("GPU video import failed during fast response.");
+                    return;
+                }
                 UpdateEye(0);
                 UpdateEye(1);
                 if (visibility.Visible(Time.unscaledTime)) overlay.Update(input, position + StandingHeight, orientation);
@@ -362,7 +367,7 @@ namespace Avtl
             if (live)
             {
                 phone.SetBackground(GlassesOnly);
-                phone.UpdateRemote();
+                phone.UpdateRemote(alvr.LateChecks, alvr.LateFrames);
                 if (alvr == null) return;
             }
             if (mode == Tracking.None && Time.realtimeSinceStartup - lastTracked > 3)
@@ -370,7 +375,8 @@ namespace Avtl
                 Fail("Head tracking lost. Check the glasses and reconnect.");
                 return;
             }
-            string fault = alvr.Pump(!live || Time.realtimeSinceStartup - lastTracked < .1f);
+            string fault = alvr.Pump(!live || Time.realtimeSinceStartup - lastTracked < .1f,
+                live ? phone.FrameTiming : FrameTiming.Normal);
             if (fault != null) { Fail(fault); return; }
             if (!live && alvr.LastFrame > 0)
             {

@@ -19,7 +19,7 @@ Object.assign(paths, {
 const modes = {pointer: 'Beam', hands: 'Hands', pad: 'Touchpad', keyboard: 'Keyboard'};
 const permissions = {
   glasses: ['Keep glasses on', 'Display over other apps', 'Keep streaming in your glasses while you use another phone app. PC keyboard and mouse input pauses until you return.'],
-  win: ['Windows key', 'Accessibility', 'Send Win shortcuts to your PC instead of opening the app drawer. Android can share key events with this service. ALVR Beam only filters while focused and paired.']
+  win: ['Win & Alt shortcuts', 'Accessibility', 'Send Win and Alt shortcuts, including Alt+Tab, to your PC instead of switching Android apps. Android can share key events with this service. ALVR Beam only filters while focused and paired.']
 };
 const btn = (id, text, cls = '', label = '') =>
   `<button data-do="${id}" class="${cls}" ${label ? `aria-label="${label}" title="${label}"` : ''}>${text}</button>`;
@@ -187,7 +187,7 @@ function sheetContent() {
   if (permissions[sheet]) {
     const [title, setting, detail] = permissions[sheet];
     return `<h3>Android · ${setting}</h3><h2>${title}</h2><p>${detail}</p>
-      <div class="systemrow">${icon('brand')} ALVR Beam ${sheet === 'win' ? '– Windows key' : ''}${status(prefs[sheet] ? 'On' : 'Off', prefs[sheet])}</div>
+      <div class="systemrow">${icon('brand')} ALVR Beam ${sheet === 'win' ? '– Win & Alt shortcuts' : ''}${status(prefs[sheet] ? 'On' : 'Off', prefs[sheet])}</div>
       ${action('permission',prefs[sheet] ? 'Turn off' : 'Allow')}`;
   }
   switch (sheet) {

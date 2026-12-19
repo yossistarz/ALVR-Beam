@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Buffers.Binary;
 using System.IO;
 using System.Net;
 using System.Net.Security;
@@ -19,6 +20,15 @@ internal sealed class InputServer(
     private CancellationTokenSource? active;
     private TaskCompletionSource<bool>? decision;
     public event Action<string, bool>? Status;
+    public event Action<string>? MouseStats;
+    internal static readonly SslApplicationProtocol MotionProtocol = new("alvr-beam-input/2");
+    private volatile Performance? timing;
+    private long measuredAt;
+    public void SetTiming(Performance sample)
+    {
+        timing = sample;
+        Interlocked.Exchange(ref measuredAt, Environment.TickCount64);
+    }
     public bool Paired => File.Exists(pairingFile);
 
     public bool Decide(bool allow)
@@ -28,6 +38,7 @@ internal sealed class InputServer(
 
     public void Disconnect()
     {
+        timing = null;
         lock (gate) active?.Cancel();
     }
 
@@ -85,6 +96,7 @@ internal sealed class InputServer(
             using var tls = new SslStream(client.GetStream());
             await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions {
                 ServerCertificate = cert,
+                ApplicationProtocols = [MotionProtocol],
                 EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
             }, token);
 
@@ -140,20 +152,33 @@ internal sealed class InputServer(
             await tls.WriteAsync(new byte[] { allowed ? (byte)1 : (byte)0 }, token);
             if (!allowed) return;
             Status?.Invoke($"PC input enabled · {address}", false);
-            using var input = new PcInput(deliver);
+            using var input = new PcInput(deliver, message => MouseStats?.Invoke(message));
+            bool supportsMotion = tls.NegotiatedApplicationProtocol == MotionProtocol;
+            var history = new byte[64 * 8];
             var packet = new byte[8];
             while (streaming(address))
             {
                 session.CancelAfter(2000);
                 if (await tls.ReadAsync(packet.AsMemory(0, 1), token) == 0) break;
                 await tls.ReadExactlyAsync(packet.AsMemory(1), token);
+                int code = BinaryPrimitives.ReadInt32BigEndian(packet);
+                int value = BinaryPrimitives.ReadInt32BigEndian(packet.AsSpan(4));
+                int bytes = supportsMotion && code == -10 ? PcInput.MotionBytes(value) : 0;
+                if (bytes != 0) await tls.ReadExactlyAsync(history.AsMemory(0, bytes), token);
                 if (!streaming(address)) break;
                 token.ThrowIfCancellationRequested();
-                input.Receive(packet);
+                if (bytes != 0)
+                {
+                    var recent = Environment.TickCount64 - Interlocked.Read(ref measuredAt) < 3000;
+                    input.Motion(value,history.AsSpan(0,bytes),recent ? timing : null);
+                }
+                else if (supportsMotion && code == -11 && value is 0 or 1) input.StopMotion(value == 1);
+                else input.Receive(packet);
             }
         }
         finally
         {
+            MouseStats?.Invoke("");
             lock (gate) { active = null; decision = null; }
         }
     }

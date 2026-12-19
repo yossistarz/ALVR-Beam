@@ -2,6 +2,7 @@ package com.avtl.beam;
 
 import android.app.Activity;
 import android.hardware.input.InputManager;
+import android.os.SystemClock;
 import android.util.AtomicFile;
 import android.util.Log;
 import android.view.InputDevice;
@@ -29,6 +30,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
@@ -51,6 +53,9 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     private final Shortcuts shortcuts = new Shortcuts();
     private int buttons;
     private float dx, dy;
+    private int prediction, lastMouse = -1;
+    private boolean eager;
+    private final MouseBatch.Pulses pulses = new MouseBatch.Pulses();
 
     private PcControls(Activity activity, String host, String name, String tracking,
                        boolean hands, boolean supported, boolean muted, int height, int overlay, int warp) {
@@ -60,6 +65,9 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
         devices = activity.getSystemService(InputManager.class);
         pairing = new AtomicFile(new File(activity.getNoBackupFilesDir(), "avtl-input-" + host));
         enabled = !activity.getSharedPreferences("pc-input", 0).getBoolean(host, false);
+        android.content.SharedPreferences remote = activity.getSharedPreferences("remote",0);
+        prediction = remote.getInt("prediction",MouseBatch.STRONG);
+        eager = remote.getBoolean("eager",true);
         if (!enabled) status = "PC input: Off";
         panel = new RemotePanel(this, activity, name, tracking, hands, supported, muted, height, overlay, warp);
         addView(panel, new LayoutParams(-1, -1));
@@ -94,11 +102,11 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
         if (current == this && !background) actions.offer(command);
     }
 
-    public static void update(String tracking, String detail, boolean hands, boolean muted) {
+    public static void update(String tracking, String detail, boolean hands, boolean muted, int checks, int frames) {
         PcControls view = current;
         if (view == null) return;
         view.activity.runOnUiThread(() -> {
-            if (current == view) view.panel.update(tracking, detail, hands, muted);
+            if (current == view) view.panel.update(tracking, detail, hands, muted, checks, frames);
         });
     }
 
@@ -130,6 +138,31 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     boolean busy() { return link != null && !link.ready; }
     boolean needsReset() { return resetRequired; }
     boolean retrying() { return resume.delay != 0; }
+    int prediction() { return prediction; }
+    boolean eager() { return eager; }
+    boolean motionSupported() { return connected() && link.motion; }
+
+    void setPrediction(int value) {
+        if (motionSupported()) send(-11,1);
+        prediction = value;
+        activity.getSharedPreferences("remote",0).edit().putInt("prediction",value).apply();
+    }
+
+    void setEager(boolean value) {
+        eager = value;
+        activity.getSharedPreferences("remote",0).edit().putBoolean("eager",value).apply();
+        if (connected()) unbuffer(value);
+        if (!value) {
+            pulses.reset();
+            action("mouseIdle");
+        }
+    }
+
+    private void unbuffer(boolean active) {
+        if (android.os.Build.VERSION.SDK_INT >= 30)
+            requestUnbufferedDispatch(active ? InputDevice.SOURCE_CLASS_TRACKBALL
+                | InputDevice.SOURCE_CLASS_POSITION | InputDevice.SOURCE_CLASS_POINTER : 0);
+    }
     String code() { return link == null ? null : link.code; }
     boolean confirmed() { return link != null && link.consent.getCount() == 0; }
 
@@ -235,6 +268,10 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
             catch (IOException e) { Log.w("AVTL", "Could not close PC input", e); }
         }
         devices.unregisterInputDeviceListener(this);
+        unbuffer(false);
+        action("mouseIdle");
+        lastMouse = -1;
+        pulses.reset();
         if (hasPointerCapture()) releasePointerCapture();
         clearFocus();
         setFocusableInTouchMode(false);
@@ -274,13 +311,22 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     static final class Shortcuts {
         private final HashSet<Long> held = new HashSet<>();
 
-        boolean take(int device, int key, boolean down, boolean meta) {
-            long id = ((long)device << 32) | key;
+        static boolean modifier(int key) {
+            return key == KeyEvent.KEYCODE_META_LEFT || key == KeyEvent.KEYCODE_META_RIGHT
+                || key == KeyEvent.KEYCODE_ALT_LEFT || key == KeyEvent.KEYCODE_ALT_RIGHT;
+        }
+
+        boolean take(int device, int key, boolean down, int modifiers) {
+            long source = (long)device << 32;
+            long id = source | key;
+            // A release (or repeat) still belongs to us if Alt or Win lifted first.
             if (!down) return held.remove(id);
-            if (key != KeyEvent.KEYCODE_META_LEFT && key != KeyEvent.KEYCODE_META_RIGHT &&
-                    !(meta && (held.contains(((long)device << 32) | KeyEvent.KEYCODE_META_LEFT)
-                            || held.contains(((long)device << 32) | KeyEvent.KEYCODE_META_RIGHT))))
-                return held.contains(id);
+            if (held.contains(id)) return true;
+            boolean win = (modifiers & KeyEvent.META_META_ON) != 0 &&
+                (held.contains(source | KeyEvent.KEYCODE_META_LEFT) || held.contains(source | KeyEvent.KEYCODE_META_RIGHT));
+            boolean alt = (modifiers & KeyEvent.META_ALT_ON) != 0 &&
+                (held.contains(source | KeyEvent.KEYCODE_ALT_LEFT) || held.contains(source | KeyEvent.KEYCODE_ALT_RIGHT));
+            if (!modifier(key) && !win && !alt) return false;
             held.add(id);
             return true;
         }
@@ -292,7 +338,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
         PcControls view = current;
         if (!canCapture() || !keyboardEvent(e)) return false;
         boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
-        if (!view.shortcuts.take(e.getDeviceId(), e.getKeyCode(), down, e.isMetaPressed())) return false;
+        if (!view.shortcuts.take(e.getDeviceId(), e.getKeyCode(), down, e.getModifiers())) return false;
         view.send(e.getKeyCode(), down ? 1 : 0);
         return true;
     }
@@ -306,8 +352,31 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     }
 
     void send(int code, int value) {
-        if (connected() && !link.events.offer(((long)code << 32) | (value & 0xffffffffL)))
+        if (!connected()) return;
+        enqueue(MouseBatch.event(code,value));
+        if (code <= -3 && code >= -7) pulse(false);
+    }
+
+    private void enqueue(byte[] packet) {
+        if (connected() && !link.events.offer(packet))
             stopLink("Retry input\nInput queue full");
+    }
+
+    MouseBatch batch(int count, boolean pad, boolean dragging) {
+        return new MouseBatch(count, !dragging && motionSupported() ? prediction : 0, pad);
+    }
+
+    void move(MouseBatch batch) {
+        byte[] packet = batch.finish();
+        if (packet == null || !connected()) return;
+        enqueue(packet);
+        if (batch.moved()) pulse(true);
+    }
+
+    private void pulse(boolean movement) {
+        if (!eager || !connected()) return;
+        String signal = pulses.signal(SystemClock.uptimeMillis(),movement);
+        if (signal != null) action(signal);
     }
 
     private static boolean physical(InputDevice d) {
@@ -367,9 +436,9 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
 
     private static boolean keyboardEvent(KeyEvent e) {
         int key = e.getKeyCode();
-        boolean windows = key == KeyEvent.KEYCODE_META_LEFT || key == KeyEvent.KEYCODE_META_RIGHT;
+        boolean shortcut = Shortcuts.modifier(key) || key == KeyEvent.KEYCODE_TAB || key == KeyEvent.KEYCODE_ESCAPE;
         return physical(e.getDevice()) && e.isFromSource(InputDevice.SOURCE_KEYBOARD)
-            && (windows || !e.isSystem()) && key != KeyEvent.KEYCODE_UNKNOWN
+            && (shortcut || !e.isSystem()) && key != KeyEvent.KEYCODE_UNKNOWN
             && (e.getAction() == KeyEvent.ACTION_DOWN || e.getAction() == KeyEvent.ACTION_UP);
     }
 
@@ -387,17 +456,28 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
             return true;
         }
         if (e.getActionMasked() == MotionEvent.ACTION_MOVE || e.getActionMasked() == MotionEvent.ACTION_HOVER_MOVE) {
-            boolean relative = e.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE);
-            for (int i = 0; i < e.getHistorySize(); i++) {
-                dx += relative ? e.getHistoricalX(i) : e.getHistoricalAxisValue(MotionEvent.AXIS_RELATIVE_X, i);
-                dy += relative ? e.getHistoricalY(i) : e.getHistoricalAxisValue(MotionEvent.AXIS_RELATIVE_Y, i);
+            if (lastMouse != e.getDeviceId()) {
+                if (lastMouse != -1 && motionSupported()) send(-11,1);
+                lastMouse = e.getDeviceId();
+                dx = dy = 0;
             }
-            dx += relative ? e.getX() : e.getAxisValue(MotionEvent.AXIS_RELATIVE_X);
-            dy += relative ? e.getY() : e.getAxisValue(MotionEvent.AXIS_RELATIVE_Y);
-            int x = Math.round(dx), y = Math.round(dy);
-            dx -= x;
-            dy -= y;
-            if (x != 0 || y != 0) send(-2, (x << 16) | (y & 0xffff));
+            boolean relative = e.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE);
+            int count = e.getHistorySize();
+            MouseBatch moves = batch(count+1,false,buttons != 0 || e.getButtonState() != 0);
+            for (int i = 0; i <= count; i++) {
+                if (i < count) {
+                    dx += relative ? e.getHistoricalX(i) : e.getHistoricalAxisValue(MotionEvent.AXIS_RELATIVE_X, i);
+                    dy += relative ? e.getHistoricalY(i) : e.getHistoricalAxisValue(MotionEvent.AXIS_RELATIVE_Y, i);
+                } else {
+                    dx += relative ? e.getX() : e.getAxisValue(MotionEvent.AXIS_RELATIVE_X);
+                    dy += relative ? e.getY() : e.getAxisValue(MotionEvent.AXIS_RELATIVE_Y);
+                }
+                int x = Math.round(dx), y = Math.round(dy);
+                dx -= x;
+                dy -= y;
+                moves.add(i < count ? e.getHistoricalEventTime(i) : e.getEventTime(),x,y);
+            }
+            move(moves);
         }
         int next = e.getButtonState();
         for (int bit = 0; bit < 3; bit++) {
@@ -416,11 +496,12 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
 
     private final class Link extends Thread {
         final Socket socket = new Socket();
-        final ArrayBlockingQueue<Long> events = new ArrayBlockingQueue<>(1024);
+        final ArrayBlockingQueue<byte[]> events = new ArrayBlockingQueue<>(1024);
         final CountDownLatch consent = new CountDownLatch(1);
         volatile String code;
         final boolean first;
         volatile boolean ready;
+        boolean motion;
 
         Link(boolean first) {
             super("AVTL-PC-input");
@@ -459,7 +540,11 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
                 socket.setTcpNoDelay(true);
                 try (SSLSocket channel = (SSLSocket)tls.getSocketFactory().createSocket(socket, host, 9946, true)) {
                     channel.setSoTimeout(5000);
+                    SSLParameters params = channel.getSSLParameters();
+                    params.setApplicationProtocols(new String[]{MouseBatch.PROTOCOL});
+                    channel.setSSLParameters(params);
                     channel.startHandshake();
+                    motion = MouseBatch.PROTOCOL.equals(channel.getApplicationProtocol());
                     byte[] certificate = channel.getSession().getPeerCertificates()[0].getEncoded();
                     MessageDigest sha = MessageDigest.getInstance("SHA-256");
                     if (first && link == this) {
@@ -501,13 +586,19 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
                         status = "PC input: On";
                         devices.registerInputDeviceListener(PcControls.this, null);
                         captureMouse();
+                        unbuffer(eager);
                         WinKeyService.update();
                         panel.inputChanged();
                     });
+                    int wait = MouseBatch.HEARTBEAT_MS;
                     while (link == this && !isInterrupted()) {
-                        Long packet = events.poll(400, TimeUnit.MILLISECONDS);
+                        byte[] packet = events.poll(wait, TimeUnit.MILLISECONDS);
                         if (link != this) break;
-                        out.writeLong(packet == null ? 0 : packet);
+                        // An idle marker reconciles outstanding lead even when
+                        // the mouse stops and no further movement events arrive.
+                        if (packet == null) packet = MouseBatch.event(wait == MouseBatch.HEARTBEAT_MS ? 0 : -11,0);
+                        wait = MouseBatch.nextWait(packet);
+                        out.write(packet);
                         out.flush();
                     }
                 }

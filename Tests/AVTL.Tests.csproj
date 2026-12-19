@@ -15,5 +15,6 @@
     <Compile Include="..\Streamer\Host.cs" Link="Host.cs" />
     <Compile Include="..\Streamer\InputServer.cs" Link="InputServer.cs" />
     <Compile Include="..\Streamer\PcInput.cs" Link="PcInput.cs" />
+    <Compile Include="..\Streamer\MousePrediction.cs" Link="MousePrediction.cs" />
   </ItemGroup>
 </Project>

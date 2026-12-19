@@ -12,6 +12,16 @@ namespace Avtl
     public sealed class PhonePanel
     {
         public WarpMode Warp { get; private set; } = WarpMode.Rotation;
+        double fastUntil, onsetUntil;
+        public FrameTiming FrameTiming
+        {
+            get
+            {
+                double now = Time.realtimeSinceStartupAsDouble;
+                if (glassesOnly || now >= fastUntil) return FrameTiming.Normal;
+                return now < onsetUntil ? FrameTiming.Latest : FrameTiming.Retry;
+            }
+        }
         static readonly Color Ink = new Color32(250, 250, 254, 255);
         static readonly Color Muted = new Color32(184, 187, 199, 255);
         static readonly Color Accent = new Color32(255, 112, 62, 255);
@@ -32,6 +42,8 @@ namespace Avtl
 #if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
         string lastTracking, lastDetail;
         bool lastHands, lastMuted;
+        float nextFrameReport;
+        int reportedChecks;
         AndroidJavaClass pc;
 #else
         Text inputStatus, overlayButton;
@@ -137,13 +149,17 @@ namespace Avtl
         {
             if (glassesOnly == active) return;
             glassesOnly = active;
-            if (active && !input.Hands) input.Release();
+            if (active)
+            {
+                fastUntil = onsetUntil = 0;
+                if (!input.Hands) input.Release();
+            }
 #if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
             pc?.CallStatic("background",active);
 #endif
         }
 
-        public void UpdateRemote()
+        public void UpdateRemote(int lateChecks, int lateFrames)
         {
             if (input == null || glassesOnly) return;
 #if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
@@ -156,6 +172,11 @@ namespace Avtl
                 {
                     case "down": input.Touch(true); break;
                     case "up": input.Touch(false); break;
+                    case "mouseStart":
+                        onsetUntil = Time.realtimeSinceStartupAsDouble + .15;
+                        goto case "mouseActive";
+                    case "mouseActive": fastUntil = Time.realtimeSinceStartupAsDouble + .20; break;
+                    case "mouseIdle": fastUntil = onsetUntil = 0; break;
                     case "center": recenter(); break;
                     case "steam": input.Dashboard(); break;
                     case "mute": audio(); break;
@@ -185,12 +206,15 @@ namespace Avtl
                 }
             }
             if (lastTracking == tracking.text && lastDetail == input.Status &&
-                lastHands == input.Hands && lastMuted == muted) return;
+                lastHands == input.Hands && lastMuted == muted &&
+                (reportedChecks == lateChecks || Time.unscaledTime < nextFrameReport)) return;
+            reportedChecks = lateChecks;
+            nextFrameReport = Time.unscaledTime + 1;
             lastTracking = tracking.text;
             lastDetail = input.Status;
             lastHands = input.Hands;
             lastMuted = muted;
-            pc.CallStatic("update",lastTracking,lastDetail ?? "",lastHands,lastMuted);
+            pc.CallStatic("update",lastTracking,lastDetail ?? "",lastHands,lastMuted,lateChecks,lateFrames);
 #else
             if (inputStatus != null) inputStatus.text = input.Status;
 #endif
@@ -198,6 +222,7 @@ namespace Avtl
 
         public void StopPcInput()
         {
+            fastUntil = onsetUntil = 0;
 #if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
             if (pc == null) return;
             pc.CallStatic("close");
@@ -347,7 +372,7 @@ namespace Avtl
             if (privacy)
             {
                 Label(panel, "About ALVR Beam", 0, -380, 52, Ink, true);
-                Label(panel, "XREAL SDK processes tracking data. ALVR Beam sends head and hand poses to your PC. Paired input sends keyboard text, shortcuts and mouse events only while streaming in the foreground. Pause it in Settings. Use a trusted private network.\n\nFor physical Win shortcuts, enable ALVR Beam - Windows key in Accessibility. This permits key filtering, not screen reading. Keys are not logged.\n\nXREAL Privacy Policy:\nwww.xreal.com/privacy-policy\n\nIndependent client powered by ALVR (MIT).", 0, 10, 27, Muted, false, 620, 636);
+                Label(panel, "XREAL SDK processes tracking data. ALVR Beam sends head and hand poses to your PC. Paired input sends keyboard text, shortcuts and mouse events only while streaming in the foreground. Pause it in Settings. Use a trusted private network.\n\nEnable ALVR Beam - Win & Alt shortcuts in Accessibility for physical keyboards. This permits key filtering, not screen reading. Keys are not logged.\n\nXREAL Privacy Policy:\nwww.xreal.com/privacy-policy\n\nIndependent client powered by ALVR (MIT).", 0, 10, 27, Muted, false, 620, 636);
                 Button("Back", 418, () => { privacy = false; Draw(); });
                 return;
             }

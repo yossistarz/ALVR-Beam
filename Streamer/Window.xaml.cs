@@ -28,9 +28,15 @@ public partial class StreamerWindow : Window
         InitializeComponent();
         input = new InputServer(host.IsStreaming, PcIdentity.Load, PcIdentity.PairingFile, WindowsInput.Send);
         input.Status += (message, pending) => Dispatcher.InvokeAsync(() => InputStatus(message, pending));
+        input.MouseStats += text => Dispatcher.InvokeAsync(() =>
+        {
+            MouseStats.Text = text;
+            MouseStats.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        });
         InputStatus(input.Paired ? "PC input paired · idle" : "Pair keyboard and mouse from the Beam while streaming", false);
         sceneTimer.Tick += (_, _) => PollScene();
         host.Clients += Refresh;
+        host.Metrics += input.SetTiming;
         host.Metrics += m => Statistics.Text = $"{m.Fps} fps     /     {m.Latency:F1} ms total latency     /     {m.Mbps:F1} Mbps";
         Loaded += Start;
         Closing += async (_, args) =>
