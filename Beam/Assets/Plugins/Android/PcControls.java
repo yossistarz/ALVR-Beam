@@ -2,6 +2,8 @@ package com.avtl.beam;
 
 import android.app.Activity;
 import android.hardware.input.InputManager;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.os.SystemClock;
 import android.util.AtomicFile;
 import android.util.Log;
@@ -44,6 +46,9 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     private final AtomicFile pairing;
     private final ConcurrentLinkedQueue<String> actions = new ConcurrentLinkedQueue<>();
     private volatile long stick;
+    private volatile int selectedMic;
+    private static final String PRESENCE_PROTOCOL = "alvr-beam-input/4";
+    private volatile int wearState;
     private final RemotePanel panel;
     private volatile String status = "Pair PC input";
     private volatile Link link;
@@ -53,6 +58,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     private final Runnable retry = this::resumePaired;
     private final Shortcuts shortcuts = new Shortcuts();
     private int buttons;
+    private int modifierKeys, padKeys;
     private float dx, dy;
     private int prediction, lastMouse = -1;
     private boolean eager;
@@ -88,9 +94,19 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
             if (current != null) current.detach();
             current = new PcControls(activity, host, name, tracking, hands, supported, muted, height, overlay, warp, targets);
             activity.addContentView(current, new ViewGroup.LayoutParams(-1, -1));
+            current.panel.startInput();
             current.panel.drawPage();
             current.requestApplyInsets();
             current.post(current.retry);
+        });
+    }
+
+    public static void wearing(int state) {
+        PcControls view = current;
+        if (view == null || state < 0 || state > 2) return;
+        view.wearState = state;
+        view.activity.runOnUiThread(() -> {
+            if (view.connected() && view.link.presence) view.send(-13,view.wearState);
         });
     }
 
@@ -103,6 +119,53 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
         PcControls view = current;
         if (view == null) return 0;
         return view.panel.desktopMode() ? -1 : view.stick;
+    }
+
+    public static void volume(int direction) {
+        PcControls view = current;
+        if (view == null || Math.abs(direction) != 1) return;
+        view.activity.runOnUiThread(() -> {
+            if (current == view && !view.background)
+                view.activity.getSystemService(AudioManager.class).adjustStreamVolume(
+                    AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI);
+        });
+    }
+
+    public static int micDevice() {
+        PcControls view = current;
+        return view == null ? 0 : view.selectedMic;
+    }
+
+    public static void microphone(int state) {
+        PcControls view = current;
+        if (view != null) view.activity.runOnUiThread(() -> {
+            if (current == view) view.panel.microphone(state);
+        });
+    }
+
+    void startMicrophone() {
+        if (current != this || background || !activity.hasWindowFocus()) return;
+        String permission = android.Manifest.permission.RECORD_AUDIO;
+        if (activity.checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            activity.requestPermissions(new String[]{permission}, 712);
+            android.widget.Toast.makeText(activity,"After allowing microphone access, tap Mic again to start.",
+                android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        for (AudioDeviceInfo device : activity.getSystemService(AudioManager.class).getDevices(AudioManager.GET_DEVICES_INPUTS)) {
+            if (device.getType() == AudioDeviceInfo.TYPE_USB_HEADSET) {
+                selectedMic = device.getId();
+                action("mic");
+                return;
+            }
+        }
+        android.widget.Toast.makeText(activity,"No USB headset microphone detected.",android.widget.Toast.LENGTH_LONG).show();
+    }
+
+    void stopMicrophone() {
+        selectedMic = 0;
+        actions.remove("mic");
+        action("micOff");
     }
 
     void setStick(long value) {
@@ -123,6 +186,22 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
         });
     }
 
+    public static void glasses(int dof, boolean supportsSix, boolean switching, int neckStrength, int brightness, int brightnessCount,
+                               int tint, int tintCount, boolean applying, String hint, String message) {
+        PcControls view = current;
+        if (view != null) view.activity.runOnUiThread(() -> {
+            if (current == view && !view.background)
+                view.panel.glasses(dof,supportsSix,switching,neckStrength,brightness,brightnessCount,tint,tintCount,applying,hint,message);
+        });
+    }
+
+    public static void headPrediction(int mode, int limit, int horizon, int turn, int position, int estimates) {
+        PcControls view = current;
+        if (view != null) view.activity.runOnUiThread(() -> {
+            if (current == view && !view.background) view.panel.headPrediction(mode,limit,horizon,turn,position,estimates);
+        });
+    }
+
     public static void switchFailed(boolean hands) {
         PcControls view = current;
         if (view != null) view.activity.runOnUiThread(() -> {
@@ -137,6 +216,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
             if (view != current) return;
             view.background = active;
             if (active) {
+                view.selectedMic = 0;
                 view.panel.cancelPad();
                 view.actions.clear();
                 view.stopLink("PC input: Paused");
@@ -155,6 +235,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     int prediction() { return prediction; }
     boolean eager() { return eager; }
     boolean motionSupported() { return connected() && link.motion; }
+    boolean zoomSupported() { return connected() && link.zoom; }
 
     void setPrediction(int value) {
         if (motionSupported()) send(-11,1);
@@ -274,6 +355,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
         removeCallbacks(retry);
         Link old = link;
         link = null;
+        modifierKeys = padKeys = 0;
         shortcuts.clear();
         WinKeyService.update();
         if (old != null) {
@@ -308,6 +390,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
             post(retry);
             panel.inputChanged();
         } else {
+            stopMicrophone();
             panel.cancelPad();
             if (link != null) stopLink("PC input: Paused");
         }
@@ -365,10 +448,31 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
         }
     }
 
+    void sendPadKey(int code, int value) {
+        send(code,value,true);
+    }
+
     void send(int code, int value) {
+        send(code,value,false);
+    }
+
+    private void send(int code, int value, boolean pad) {
         if (!connected()) return;
+        // A virtual modifier release must not lift the same key on a paired keyboard.
+        if (code == -1) {
+            if (padKeys != 0) panel.cancelPad();
+            modifierKeys = padKeys = 0;
+        }
+        for (int i = 0; code > 0 && i < PhoneInput.MODIFIERS.length; i++) {
+            if (code != PhoneInput.MODIFIERS[i]) continue;
+            int bit = 1 << i;
+            if (pad) padKeys = value == 1 ? padKeys | bit : padKeys & ~bit;
+            else modifierKeys = value == 1 ? modifierKeys | bit : modifierKeys & ~bit;
+            if (((pad ? modifierKeys : padKeys) & bit) != 0) return;
+            break;
+        }
         enqueue(MouseBatch.event(code,value));
-        if (code <= -3 && code >= -7) pulse(false);
+        if ((code <= -3 && code >= -7) || code == -12) pulse(false);
     }
 
     private void enqueue(byte[] packet) {
@@ -450,6 +554,8 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
 
     private static boolean keyboardEvent(KeyEvent e) {
         int key = e.getKeyCode();
+        if (key == KeyEvent.KEYCODE_VOLUME_UP || key == KeyEvent.KEYCODE_VOLUME_DOWN ||
+            key == KeyEvent.KEYCODE_VOLUME_MUTE) return false;
         boolean shortcut = Shortcuts.modifier(key) || key == KeyEvent.KEYCODE_TAB || key == KeyEvent.KEYCODE_ESCAPE;
         return physical(e.getDevice()) && e.isFromSource(InputDevice.SOURCE_KEYBOARD)
             && (shortcut || !e.isSystem()) && key != KeyEvent.KEYCODE_UNKNOWN
@@ -515,7 +621,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
         volatile String code;
         final boolean first;
         volatile boolean ready;
-        boolean motion;
+        boolean motion, zoom, presence;
 
         Link(boolean first) {
             super("AVTL-PC-input");
@@ -555,10 +661,12 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
                 try (SSLSocket channel = (SSLSocket)tls.getSocketFactory().createSocket(socket, host, 9946, true)) {
                     channel.setSoTimeout(5000);
                     SSLParameters params = channel.getSSLParameters();
-                    params.setApplicationProtocols(new String[]{MouseBatch.PROTOCOL});
+                    params.setApplicationProtocols(new String[]{PRESENCE_PROTOCOL,PadGesture.PROTOCOL,MouseBatch.PROTOCOL});
                     channel.setSSLParameters(params);
                     channel.startHandshake();
-                    motion = MouseBatch.PROTOCOL.equals(channel.getApplicationProtocol());
+                    presence = PRESENCE_PROTOCOL.equals(channel.getApplicationProtocol());
+                    zoom = presence || PadGesture.PROTOCOL.equals(channel.getApplicationProtocol());
+                    motion = zoom || MouseBatch.PROTOCOL.equals(channel.getApplicationProtocol());
                     byte[] certificate = channel.getSession().getPeerCertificates()[0].getEncoded();
                     MessageDigest sha = MessageDigest.getInstance("SHA-256");
                     if (first && link == this) {
@@ -598,6 +706,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
                         if (link != this || current != PcControls.this) return;
                         cancelResume();
                         status = "PC input: On";
+                        if (presence) send(-13,wearState);
                         devices.registerInputDeviceListener(PcControls.this, null);
                         captureMouse();
                         unbuffer(eager);

@@ -7,6 +7,163 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class PointerSources {
+    private static void checkTwoFingers() {
+        List<String> events = new ArrayList<>();
+        PhoneInput.Sink sink = (code,value) -> events.add(code+":"+value);
+        PadGesture gesture = new PadGesture(sink,2,8,1,null);
+        for (int lifted = 0; lifted < 2; lifted++) {
+            gesture.begin(100,100,200,100,lifted == 0);
+            gesture.move(102,101,198,102);
+            gesture.lift(lifted,101,102,199,100);
+            if (!gesture.rightTap(lifted == 0 ? 200 : 100,101,145) ||
+                gesture.rightTap(100,101,145) || !events.isEmpty())
+                throw new AssertionError("Two-finger tap should right-click once in either lift order");
+        }
+        gesture.begin(100,100,200,100,true);
+        gesture.lift(1,100,100,200,100);
+        gesture.remaining(120,100);
+        if (gesture.rightTap(100,100,180)) throw new AssertionError("Moved finger caused a right click");
+        gesture.begin(100,100,200,100,true);
+        gesture.lift(1,100,100,200,100);
+        if (gesture.rightTap(100,100,450)) throw new AssertionError("Long hold caused a right click");
+        gesture.begin(100,100,200,100,true);
+        gesture.move(98,101,202,101);
+        if (!events.isEmpty()) throw new AssertionError("Contact jitter caused input");
+        gesture.move(100,110,225,110);
+        gesture.move(100,180,225,180);
+        gesture.move(110,150,190,150);
+        gesture.lift(1,110,150,190,150);
+        if (gesture.rightTap(110,150,175)) throw new AssertionError("Pinch also right-clicked");
+        gesture.end();
+        gesture.move(90,100,210,100);
+        if (!events.equals(List.of("-12:12500","-12:8000","-12:0")))
+            throw new AssertionError("Pinch must preserve its direction, ignore pan and release once");
+        events.clear();
+        gesture.begin(100,100,100,200,true);
+        gesture.move(100,112,100,212);
+        gesture.move(100,120,100,250);
+        gesture.lift(0,100,120,100,250);
+        if (gesture.rightTap(100,250,170)) throw new AssertionError("Scroll also right-clicked");
+        if (!events.equals(List.of("-3:24","-3:46")))
+            throw new AssertionError("Two-finger scroll changed to zoom mid-stroke");
+        events.clear();
+        gesture.begin(100,100,100,200,true);
+        gesture.move(100,125,100,175);
+        gesture.end();
+        if (!events.equals(List.of("-12:5000","-12:0")))
+            throw new AssertionError("Vertical pinch-in was not detected");
+        events.clear();
+        gesture.begin(100,100,200,100,false);
+        gesture.move(70,110,230,110);
+        gesture.end();
+        if (!events.equals(List.of("-3:20")))
+            throw new AssertionError("Older companion received unsupported pinch input");
+        events.clear();
+        gesture.begin(100,100,200,100,true);
+        gesture.move(85,102,185,102);
+        gesture.move(95,120,195,120);
+        gesture.end();
+        if (!events.equals(List.of("-4:30","-4:-20")))
+            throw new AssertionError("Horizontal scrolling must reverse naturally without leaking vertical motion");
+        events.clear();
+        gesture = new PadGesture(sink,2,8,2,null);
+        gesture.begin(100,100,200,100,true);
+        gesture.move(95,100,205,100);
+        gesture.end();
+        if (!events.equals(List.of("-12:12100","-12:0")))
+            throw new AssertionError("Native zoom sensitivity was not applied");
+    }
+
+    private static void checkPadModifiers() {
+        List<String> events = new ArrayList<>();
+        PhoneInput.Sink sink = (code,value) -> events.add(code+":"+value);
+        PadModifiers keys = new PadModifiers(sink,sink,() -> {});
+        keys.press(1);
+        keys.release(1,true);
+        if (!keys.selected(1) || !events.isEmpty()) throw new AssertionError("A tap should arm Shift locally");
+        keys.pad(true);
+        keys.button(-5,1);
+        keys.pad(false);
+        keys.button(-5,0);
+        keys.button(-6,1);
+        keys.button(-6,0);
+        if (keys.selected(1) || !events.equals(List.of("59:1","-5:1","-5:0","59:0","-6:1","-6:0")))
+            throw new AssertionError("Shift should span only the first click including its timed release");
+        events.clear();
+        keys.press(0);
+        keys.pad(true);
+        var gesture = new PadGesture(sink,2,8,1,keys);
+        gesture.begin(100,100,500,100,true);
+        gesture.move(95,100,505,100);
+        gesture.move(94,100,506,100);
+        gesture.move(100,100,500,100);
+        gesture.end();
+        keys.pad(false);
+        keys.button(-5,1);
+        keys.button(-5,0);
+        keys.release(0,true);
+        if (!events.equals(List.of("113:1","-3:6","-3:7","-3:-13","-5:1","-5:0","113:0")))
+            throw new AssertionError("Fine zoom must use fractional wheel deltas without releasing held Ctrl");
+        events.clear();
+        keys.pad(true);
+        gesture.begin(100,100,500,100,true);
+        gesture.move(95,100,505,100);
+        gesture.end();
+        keys.pad(false);
+        if (!events.equals(List.of("113:1","-3:6","113:0")))
+            throw new AssertionError("Unmodified fine zoom must bracket only the pinch with Ctrl");
+        events.clear();
+        keys.press(2);
+        keys.release(2,true);
+        keys.press(3);
+        keys.pad(true);
+        keys.reset();
+        keys.release(3,true);
+        if (!events.equals(List.of("57:1","117:1","57:0","117:0")) || keys.selected(2) || keys.selected(3))
+            throw new AssertionError("Cancelling the touchpad left an active modifier");
+    }
+
+    private static void checkModifierLocks() {
+        List<String> events = new ArrayList<>();
+        PhoneInput.Sink sink = (code,value) -> events.add(code+":"+value);
+        PadModifiers keys = new PadModifiers(sink,sink,() -> {});
+        keys.press(0);
+        keys.release(0,true);
+        keys.press(0);
+        keys.lock(0);
+        keys.press(1);
+        keys.release(1,true);
+        keys.pad(true);
+        keys.zoom(true);
+        keys.zoom(false);
+        keys.pad(false);
+        keys.button(-5,1);
+        keys.button(-5,0);
+        if (!keys.locked(0) || keys.selected(1) ||
+            !events.equals(List.of("113:1","59:1","59:0","-5:1","-5:0")))
+            throw new AssertionError("A temporary Shift, pinch or click released locked Ctrl");
+        keys.press(2);
+        keys.lock(2);
+        keys.press(2);
+        keys.lock(2);
+        keys.press(0);
+        keys.release(0,false);
+        if (!keys.locked(0) || !keys.locked(2) || events.size() != 6)
+            throw new AssertionError("Repeat swipe or cancelled press changed an existing lock");
+        keys.press(0);
+        keys.release(0,true);
+        if (keys.selected(0) || !keys.locked(2) || !events.get(6).equals("113:0"))
+            throw new AssertionError("Unlock must clear only the tapped modifier");
+        keys.press(3);
+        keys.lock(3);
+        keys.reset();
+        keys.reset();
+        keys.lock(3);
+        if (keys.selected(2) || keys.selected(3) || !events.subList(7,events.size()).equals(
+            List.of("117:1","57:0","117:0")))
+            throw new AssertionError("Reset must release each lock once and ignore stale swipes");
+    }
+
     private static void checkPadClicks() {
         List<Integer> edges = new ArrayList<>();
         List<Long> due = new ArrayList<>();
@@ -85,6 +242,13 @@ public final class PointerSources {
     }
 
     public static void main(String[] args) {
+        if (RemotePanel.startMode(1,false) != 0 || RemotePanel.startMode(1,true) != 1 ||
+            RemotePanel.startMode(-1,true) != 2 || RemotePanel.startMode(99,false) != 2 ||
+            RemotePanel.startMode(3,false) != 3 || RemotePanel.startMode(2,false) != 2)
+            throw new AssertionError("Remote startup selection did not respect available modes");
+        checkTwoFingers();
+        checkPadModifiers();
+        checkModifierLocks();
         checkPadClicks();
         checkStick();
         MouseBatch.Pulses pulses = new MouseBatch.Pulses();
@@ -147,6 +311,12 @@ public final class PointerSources {
         phone.key(KeyEvent.KEYCODE_TAB);
         if (!sent.equals(List.of("113:1","59:1","111:1","111:0","59:0","113:0","61:1","61:0")))
             throw new AssertionError("Ctrl+Shift+Esc must release before Tab");
+        sent.clear();
+        phone.toggle(0);
+        phone.key(KeyEvent.KEYCODE_DPAD_LEFT);
+        phone.key(KeyEvent.KEYCODE_DPAD_RIGHT);
+        if (!sent.equals(List.of("113:1","21:1","21:0","113:0","22:1","22:0")))
+            throw new AssertionError("Ctrl+Left must release before the next arrow");
         int keyboard = InputDevice.SOURCE_KEYBOARD | InputDevice.SOURCE_DPAD;
         for (int source : new int[] {InputDevice.SOURCE_MOUSE, InputDevice.SOURCE_MOUSE_RELATIVE,
                 InputDevice.SOURCE_TOUCHPAD}) {

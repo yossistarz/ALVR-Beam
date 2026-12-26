@@ -10,7 +10,7 @@ using UnityEngine.XR;
 namespace Avtl
 {
     [RequireComponent(typeof(Camera))]
-    public sealed class BeamClient : MonoBehaviour
+    public sealed partial class BeamClient : MonoBehaviour
     {
         readonly Eye[] eyes = new Eye[2];
         readonly Vector4[] projections = new Vector4[2];
@@ -32,14 +32,36 @@ namespace Avtl
         IPAddress selected;
         Tracking mode;
         Quaternion origin = Quaternion.identity, orientation = Quaternion.identity;
-        Vector3 anchor, position;
-        bool wasPositional, configured, switching, live;
+        readonly HeadTranslation translation = new HeadTranslation();
+        readonly HeadPrediction prediction = new HeadPrediction();
+        bool predictionReported;
+        bool configured, switching, live;
         float deadline, scanEnd, nextScan, retryMode, lastTracked, nextNotice;
         string device, error, status;
+        const string WaitingForStream = "Waiting for stream to start";
         static readonly Vector3 StandingHeight = Vector3.up * 1.6f;
 
-        void OnEnable() => Application.onBeforeRender += SampleHead;
-        void OnDisable() => Application.onBeforeRender -= SampleHead;
+        void OnEnable()
+        {
+            Application.onBeforeRender += SampleHead;
+            XREALCallbackHandler.OnXREALGlassesBrightness += OnLevelChanged;
+            XREALCallbackHandler.OnXREALGlassesECLevel += OnLevelChanged;
+            XREALCallbackHandler.OnXREALGlassesRGBCameraPlugState += CameraChanged;
+            XREALCallbackHandler.OnXREALGlassesWearingState += WearingChanged;
+            XREALCallbackHandler.OnXREALGlassesKeyClick += GlassesKey;
+        }
+
+        void OnDisable()
+        {
+            prediction.Reset();
+            Application.onBeforeRender -= SampleHead;
+            XREALCallbackHandler.OnXREALGlassesBrightness -= OnLevelChanged;
+            XREALCallbackHandler.OnXREALGlassesECLevel -= OnLevelChanged;
+            XREALCallbackHandler.OnXREALGlassesRGBCameraPlugState -= CameraChanged;
+            XREALCallbackHandler.OnXREALGlassesWearingState -= WearingChanged;
+            XREALCallbackHandler.OnXREALGlassesKeyClick -= GlassesKey;
+            alvr?.SetMicrophone(0);
+        }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Launch()
@@ -50,6 +72,9 @@ namespace Avtl
 
         void Awake()
         {
+            neckStrength = Mathf.Clamp(PlayerPrefs.GetInt("neckStrength",0),0,4);
+            prediction.Select((HeadPredictionMode)Mathf.Clamp(PlayerPrefs.GetInt("headPrediction",3),0,4));
+            prediction.SetLimit(PlayerPrefs.GetInt("headLeadMs",0));
             Screen.sleepTimeout = SleepTimeout.NeverSleep;
             display = GetComponent<Camera>();
             display.clearFlags = CameraClearFlags.SolidColor;
@@ -80,7 +105,7 @@ namespace Avtl
             hud.GetComponent<MeshRenderer>().sharedMaterial = hud.font.material;
             hud.fontSize = 48;
             hud.characterSize = .007f;
-            phone = new PhonePanel(Scan, Connect, Disconnect, Recenter, ToggleAudio, visibility);
+            phone = new PhonePanel(Scan, Connect, Disconnect, Recenter, ToggleAudio, visibility, GlassesAction);
             Scan();
             Refresh();
         }
@@ -167,7 +192,7 @@ namespace Avtl
             probe = new VideoProbe(confirmedServer);
             try { approval = new UdpClient(0); }
             catch (SocketException e) { Fail("Cannot check PC video settings: " + e.Message); return; }
-            status = retried ? "Restarting SteamVR" : "Checking PC video";
+            status = retried ? "Restarting stream" : "Checking PC video";
             nextNotice = 0;
             deadline = Time.unscaledTime + (retried ? 75 : 5);
             Refresh();
@@ -216,7 +241,7 @@ namespace Avtl
             if (now < deadline) return;
             offerManual = probe.CanSkip;
             Fail(offerManual ? "No compatibility reply. Update or open ALVR Beam Streamer. Connect anyway skips the video check."
-                : "ALVR is not ready. Check SteamVR and the active ALVR Dashboard on your PC.");
+                : "ALVR is not ready. Check ALVR Beam Streamer on your PC.");
         }
 
         void ConnectAnyway()
@@ -285,6 +310,11 @@ namespace Avtl
 
         void CloseStream()
         {
+            prediction.Reset();
+            predictionReported = false;
+            quickOpen = false;
+            wearing = XREALWearingStatus.UNKNOWN;
+            nextWearCheck = 0;
             probe = null;
             phone?.StopPcInput();
             approval?.Dispose();
@@ -313,9 +343,9 @@ namespace Avtl
 
         void Recenter()
         {
+            prediction.Reset();
             origin *= Quaternion.Euler(0, -orientation.eulerAngles.y, 0);
-            position = Vector3.zero;
-            wasPositional = false;
+            translation.Reset(true);
             input?.CenterPointer();
         }
 
@@ -327,12 +357,13 @@ namespace Avtl
 
         void MissingPose()
         {
+            prediction.Reset();
             input?.Release();
             overlay.Hide();
             if (mode == Tracking.None ||
                 TrackingPolicy.HoldLastView(live, Time.realtimeSinceStartup - lastTracked)) return;
             mode = Tracking.None;
-            wasPositional = false;
+            translation.Reset(false);
             Debug.LogWarning("[AVTL] No usable head pose for 150 ms");
             Refresh();
         }
@@ -350,20 +381,8 @@ namespace Avtl
             if (!configured && !switching && Time.unscaledTime >= retryMode)
             {
                 device = XREALPlugin.GetDeviceType().ToString().Replace("XREAL_DEVICE_TYPE_", "XREAL ").Replace('_', ' ');
-                var target = XREALPlugin.IsHMDFeatureSupported(XREALSupportedFeature.XREAL_FEATURE_PERCEPTION_HEAD_TRACKING_POSITION)
-                    ? TrackingType.MODE_6DOF : TrackingType.MODE_3DOF;
-                if (target == XREALPlugin.GetTrackingType()) configured = true;
-                else
-                {
-                    switching = true;
-                    _ = XREALPlugin.SwitchTrackingTypeAsync(target, (ok, type) =>
-                    {
-                        configured = ok;
-                        switching = false;
-                        retryMode = Time.unscaledTime + 10;
-                        if (!ok) Debug.LogWarning($"[AVTL] Unable to enter {type}, retaining current mode.");
-                    });
-                }
+                bool positionTracking = TrackingPolicy.UsePosition(SupportsPosition(),PlayerPrefs.GetInt(TrackingKey,6));
+                _ = SetTracking(positionTracking,false);
             }
             bool flags = head.TryGetFeatureValue(CommonUsages.trackingState, out var state);
             bool hasPosition = head.TryGetFeatureValue(CommonUsages.devicePosition, out var point)
@@ -381,26 +400,32 @@ namespace Avtl
             }
             if (current != mode)
             {
+                prediction.Reset();
                 mode = current;
                 Debug.Log("[AVTL] Tracking: " + mode);
                 Refresh();
             }
             lastTracked = Time.realtimeSinceStartup;
             orientation = origin * rotation;
-            if (mode == Tracking.Position)
-            {
-                // Rebase on recovery, so a changed SLAM origin doesn't teleport the viewer.
-                if (!wasPositional) anchor = origin * point - position;
-                position = origin * point - anchor;
-            }
-            wasPositional = mode == Tracking.Position;
+            // A temporary loss of 6DoF position is not a request for simulated motion.
+            translation.Sample(mode,origin * point,orientation,
+                active == TrackingType.MODE_3DOF && !switching ? neckStrength * 25 : 0);
+            Vector3 position = translation.Position;
             transform.SetLocalPositionAndRotation(position, orientation);
             if (alvr?.Video == null) return;
-            // XREAL already predicts the render pose. Extrapolating noisy frame-to-frame
-            // differences over the full network delay produces visible overshoot.
-            head.TryGetFeatureValue(CommonUsages.deviceVelocity, out var linear);
-            head.TryGetFeatureValue(CommonUsages.deviceAngularVelocity, out var spin);
-            input.Sample(origin, anchor - StandingHeight, orientation, position + StandingHeight);
+            if (!head.TryGetFeatureValue(CommonUsages.deviceVelocity, out var linear)) linear = Vector3.zero;
+            if (!head.TryGetFeatureValue(CommonUsages.deviceAngularVelocity, out var spin)) spin = Vector3.zero;
+            linear = origin * linear;
+            var angular = origin * spin;
+            prediction.Adjust(Time.realtimeSinceStartupAsDouble,alvr.HeadPredictionSeconds,
+                position,orientation,ref linear,ref angular,mode == Tracking.Position);
+            if (!predictionReported && (int)prediction.Mode >= 2 &&
+                (angular != Vector3.zero || mode == Tracking.Position && linear != Vector3.zero))
+            {
+                predictionReported = true;
+                Debug.Log("[AVTL] Adaptive head prediction active");
+            }
+            input.Sample(origin, translation.Anchor - StandingHeight, orientation, position + StandingHeight);
             if (live)
             {
                 if (!alvr.CheckLateFrame())
@@ -415,8 +440,8 @@ namespace Avtl
                     overlay.Update(input, position + StandingHeight, orientation, visibility.ShowTargets);
                 else overlay.Hide();
             }
-            alvr.Track(orientation, position + StandingHeight, wasPositional ? origin * linear : Vector3.zero,
-                origin * spin, input);
+            alvr.Track(orientation, position + StandingHeight, translation.Velocity(linear,angular),
+                angular, input);
             input.AfterTracking();
         }
 
@@ -456,8 +481,11 @@ namespace Avtl
             {
                 var calibration = input.Calibration;
                 phone.SetBackground(GlassesOnly);
-                phone.UpdateRemote(alvr.LateChecks, alvr.LateFrames);
+                ReportWear();
+                if (GlassesOnly) alvr.SetMicrophone(0);
+                phone.UpdateRemote(alvr);
                 if (alvr == null) return;
+                if (quickOpen && !GlassesOnly) UpdateGlasses();
                 if (calibration != input.Calibration) Refresh();
             }
             if (mode == Tracking.None && Time.realtimeSinceStartup - lastTracked > 3)
@@ -472,7 +500,7 @@ namespace Avtl
             {
                 if (retried || confirmedServer == null || live)
                 {
-                    Fail("ALVR requested a restart. Automatic retries stopped. Check SteamVR before reconnecting.");
+                    Fail("ALVR requested a restart. Check the PC streamer before reconnecting.");
                     return;
                 }
                 // Stop native reconnection until the companion sees a new, compatible driver.
@@ -489,32 +517,39 @@ namespace Avtl
                 status = "Streaming";
                 Refresh();
             }
-            else if (!live && status != "Starting SteamVR" && (alvr.Video != null || alvr.Message.Contains("Successful connection")))
+            else if (!live && status != WaitingForStream && (alvr.Video != null || alvr.Message.Contains("Successful connection")))
             {
-                status = "Starting SteamVR";
+                status = WaitingForStream;
                 deadline = Time.unscaledTime + 30;
                 Refresh();
             }
             else if (live && Time.unscaledTime - alvr.LastFrame > 5)
                 Fail("Video interrupted. Check Wi-Fi and reconnect.");
             else if (!live && Time.unscaledTime >= deadline)
-                Fail("No video. Check PC approval, SteamVR and ALVR 20.14.1.\n" + alvr.Message);
+                Fail("No video. Check PC approval and ALVR Beam Streamer.\n" + alvr.Message);
             else if (approval != null && (live || alvr.Video == null)) CheckCompanion();
         }
 
         void UpdateEye(int i)
         {
             var frame = i == 0 ? alvr.Frame.left : alvr.Frame.right;
-            var warp = mode != Tracking.Position && phone.Warp == WarpMode.Focus ? WarpMode.Rotation : phone.Warp;
-            frame.Bind(stereo, i, eyes[i], projections[i], orientation, position + StandingHeight, warp);
+            frame.Bind(stereo, i, eyes[i], projections[i], orientation, translation.Position + StandingHeight,
+                translation.EffectiveWarp(phone.Warp));
         }
 
         static bool GlassesOnly => XREALMultiResumeMediator.Singleton != null &&
             XREALMultiResumeMediator.Singleton.IsMultiResumeBackground;
 
+        void OnApplicationFocus(bool focused)
+        {
+            if (!focused) alvr?.SetMicrophone(0);
+        }
+
         void OnApplicationPause(bool paused)
         {
+            prediction.Reset();
             if (!paused) { configured = false; return; }
+            alvr?.SetMicrophone(0);
             if (GlassesOnly) return;
             if (probe != null || alvr?.Running == true) Fail("Session paused. Reconnect to resume.");
         }

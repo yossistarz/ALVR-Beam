@@ -7,6 +7,7 @@
 #include <android/log.h>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <mutex>
 #include <vector>
 
@@ -15,12 +16,14 @@ std::mutex frameLock;
 bool decoding;
 void* pending;
 uint64_t timestamp;
+uint64_t burstAgeNs;
 GLuint destination;
 int generation, width, height;
 bool failed;
 bool rejectedPose;
 GLuint program;
 EGLContext context;
+bool releaseFences;
 
 GLuint compile(GLenum type, const char* source) {
     GLuint shader = glCreateShader(type);
@@ -68,6 +71,22 @@ GLuint copyProgram() {
     return id;
 }
 
+// Return the decoder image with the copy's completion fence, not just a CPU reference.
+// ImageReader then prevents the codec from reusing the pixels while GLES samples them.
+bool releaseAfterCopy(EGLDisplay display) {
+    static auto create = reinterpret_cast<PFNEGLCREATESYNCKHRPROC>(eglGetProcAddress("eglCreateSyncKHR"));
+    static auto destroy = reinterpret_cast<PFNEGLDESTROYSYNCKHRPROC>(eglGetProcAddress("eglDestroySyncKHR"));
+    static auto duplicate = reinterpret_cast<PFNEGLDUPNATIVEFENCEFDANDROIDPROC>(eglGetProcAddress("eglDupNativeFenceFDANDROID"));
+    if (!create || !destroy || !duplicate) return false;
+    const EGLint attributes[] = {EGL_NONE};
+    auto sync = create(display, EGL_SYNC_NATIVE_FENCE_ANDROID, attributes);
+    if (sync == EGL_NO_SYNC_KHR) return false;
+    glFlush();
+    int fd = duplicate(display, sync);
+    destroy(display, sync);
+    return fd >= 0 && avtl_release_frame(timestamp, fd);
+}
+
 // Run only on Unity's GLES thread. Decoder buffers expire on the next dequeue;
 // copy to an ordinary persistent texture so both eyes can reuse a skipped frame.
 bool copyFrame() {
@@ -80,6 +99,8 @@ bool copyFrame() {
     if (display == EGL_NO_DISPLAY) return false;
     if (context != eglGetCurrentContext() || !program) {
         context = eglGetCurrentContext();
+        const char* extensions = eglQueryString(display, EGL_EXTENSIONS);
+        releaseFences = extensions && std::strstr(extensions, "EGL_ANDROID_native_fence_sync");
         program = copyProgram();
         if (!program) return false;
     }
@@ -120,9 +141,11 @@ bool copyFrame() {
         glColorMask(true, true, true, true);
         glUseProgram(program);
         glDrawArrays(GL_TRIANGLES, 0, 3);
-        // Finish before releasing the ImageReader buffer. Polling a fence only once
-        // per Unity tick skipped alternate frames on Beam Pro.
-        glFinish();
+        if (releaseFences && !releaseAfterCopy(display)) {
+            releaseFences = false;
+            __android_log_print(ANDROID_LOG_WARN, "AVTL", "Using synchronous decoder image release");
+        }
+        if (!releaseFences) glFinish();
         ok = glGetError() == GL_NO_ERROR;
     }
     glUseProgram(oldProgram);
@@ -152,6 +175,7 @@ void render(int ticket) {
 
 extern "C" {
 void avtl_init(void* vm, void* activity, int w, int h, float hz) {
+    burstAgeNs = hz > 0 ? static_cast<uint64_t>(1.5e9 / hz) : 0;
     alvr_initialize_android_context(vm, activity);
     alvr_initialize_logging();
     AlvrClientCapabilities caps{};
@@ -219,7 +243,7 @@ int avtl_poll(int* w, int* h) {
                 options[2].value.int32 = options[3].value.int32 = 1;
                 cfg.options = options;
                 cfg.options_count = sizeof(options) / sizeof(*options);
-                cfg.max_buffering_frames = 1;
+                cfg.max_buffering_frames = 2;
                 cfg.buffering_history_weight = 0;
                 cfg.config_buffer = bytes.data();
                 cfg.config_buffer_size = bytes.size();
@@ -294,10 +318,12 @@ void avtl_track(const AlvrPose* pose, const float* velocity, const float* angula
     alvr_send_tracking(ns, motions, count, hands, nullptr);
 }
 
-static int acquireLocked(void* texture, AlvrViewParams* views) {
+static int acquire(void* texture, AlvrViewParams* views, uint64_t maxAgeNs) {
+    std::unique_lock<std::mutex> guard(frameLock, std::try_to_lock);
+    if (!guard.owns_lock()) return 0;
     if (pending || !decoding) return 0;
     if (failed) return -1;
-    if (!alvr_get_frame(&timestamp, &pending)) return 0;
+    if (!avtl_get_frame_bounded(&timestamp, &pending, maxAgeNs)) return 0;
     AlvrViewParams next[2]{};
     alvr_report_compositor_start(timestamp, next);
     for (const auto& view : next) {
@@ -321,13 +347,11 @@ static int acquireLocked(void* texture, AlvrViewParams* views) {
 }
 
 int avtl_acquire(void* texture, AlvrViewParams* views) {
-    std::lock_guard<std::mutex> guard(frameLock);
-    return acquireLocked(texture, views);
+    return acquire(texture, views, burstAgeNs);
 }
 
 int avtl_try_acquire(void* texture, AlvrViewParams* views) {
-    std::unique_lock<std::mutex> guard(frameLock, std::try_to_lock);
-    return guard.owns_lock() ? acquireLocked(texture, views) : 0;
+    return acquire(texture, views, 0);
 }
 
 void (*avtl_renderer())(int) { return render; }

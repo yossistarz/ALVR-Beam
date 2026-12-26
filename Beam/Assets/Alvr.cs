@@ -81,15 +81,14 @@ namespace Avtl
 
         public int Begin(int tick, FrameTiming timing, IntPtr texture, StereoFrame.Read read)
         {
-            // At motion onset leave the waiting image in ALVR's latest-only queue.
-            // A newer frame can replace it right up to the pre-render callback.
+            // At motion onset bypass the burst buffer and latch the newest image before render.
             if (timing == FrameTiming.Latest)
             {
                 scheduledAt = tick;
                 return 0;
             }
             int ticket = Current.Acquire(texture, read);
-            scheduledAt = timing == FrameTiming.Retry && ticket == 0 ? tick : -1;
+            scheduledAt = ticket == 0 ? tick : -1;
             return ticket;
         }
 
@@ -117,7 +116,10 @@ namespace Avtl
             [In] DevicePose[] leftAim, [In] DevicePose[] rightAim, [In] DevicePose[] left, [In] DevicePose[] right);
         [DllImport(Core)] static extern void alvr_send_view_params([In] Eye[] views);
         [DllImport(Core)] static extern void avtl_select_host(uint address);
+        [DllImport(Core)] static extern float avtl_head_prediction_seconds();
         [DllImport(Core)] static extern void avtl_mute([MarshalAs(UnmanagedType.I1)] bool muted);
+        [DllImport(Core)] static extern int avtl_microphone_state();
+        [DllImport(Core)] static extern void avtl_microphone(int device);
         [DllImport(Core)] static extern void alvr_resume();
         [DllImport(Core)] static extern void alvr_pause();
         [DllImport(Core)] static extern void alvr_destroy();
@@ -137,9 +139,15 @@ namespace Avtl
         public RenderTexture Video { get; private set; }
         public string Message { get; private set; }
         public bool Running { get; private set; }
+        public float HeadPredictionSeconds => Running ? avtl_head_prediction_seconds() : 0;
         public bool RestartRequested { get; private set; }
         bool checkedVideo;
         public bool Muted { get; private set; }
+        public int MicrophoneState => Running ? avtl_microphone_state() : 0;
+        public void SetMicrophone(int device)
+        {
+            if (Running) avtl_microphone(device);
+        }
         public float LastFrame { get; private set; }
         IntPtr texture;
 
@@ -214,7 +222,7 @@ namespace Avtl
                     case 3:
                         if (Video != null && LastFrame == 0)
                             return $"Connected to the PC but no video decoded at {Video.width}x{Video.height}. Check ALVR video settings.";
-                        return "Stream stopped. Check SteamVR and the PC connection.";
+                        return "Stream stopped. Check ALVR Beam Streamer and the PC connection.";
                     case -1: return "Disable foveated encoding and HDR in ALVR, then reconnect.";
                     default: return "ALVR decoder configuration failed.";
                 }
@@ -246,7 +254,8 @@ namespace Avtl
         void Stop()
         {
             if (!Running) return;
-            if (frames.LateChecks > 0) Debug.Log($"[AVTL] Fast response: {frames.LateFrames} late frames from {frames.LateChecks} checks");
+            SetMicrophone(0);
+            if (frames.LateChecks > 0) Debug.Log($"[AVTL] Pre-render: {frames.LateFrames} late frames from {frames.LateChecks} checks");
             Running = false;
             alvr_pause();
             avtl_stop_decoder();

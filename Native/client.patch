@@ -1,7 +1,582 @@
+diff --git a/alvr/audio/src/lib.rs b/alvr/audio/src/lib.rs
+index ca76d26..b577c67 100644
+--- a/alvr/audio/src/lib.rs
++++ b/alvr/audio/src/lib.rs
+@@ -404,25 +404,129 @@ pub fn get_next_frame_batch(
+     channels_count: usize,
+     batch_frames_count: usize,
+ ) -> Vec<f32> {
+-    if sample_buffer.len() / channels_count >= batch_frames_count {
+-        let mut batch = sample_buffer
+-            .drain(0..batch_frames_count * channels_count)
+-            .collect::<Vec<_>>();
++    let mut batch = vec![0.; batch_frames_count * channels_count];
++    fill_audio(sample_buffer, channels_count, &mut batch);
++    batch
++}
+
+-        if sample_buffer.len() / channels_count < batch_frames_count {
+-            // Render fade-out. It is completely contained in the current batch
+-            for f in 0..batch_frames_count {
+-                let volume = 1. - f as f32 / batch_frames_count as f32;
+-                for c in 0..channels_count {
+-                    batch[f * channels_count + c] *= volume;
+-                }
++// The Android audio callback already owns its output slice. Never allocate
++// there or leave any part of a previous callback in an underrunning buffer.
++pub fn fill_audio(ready: &mut VecDeque<f32>, channels: usize, output: &mut [f32]) {
++    let count = output.len().min(ready.len());
++    let (first, second) = ready.as_slices();
++    let split = first.len().min(count);
++    output[..split].copy_from_slice(&first[..split]);
++    output[split..count].copy_from_slice(&second[..count - split]);
++    ready.drain(..count);
++    output[count..].fill(0.0);
++    if ready.is_empty() {
++        let fade = (count / channels).min(96);
++        for i in 0..fade {
++            let gain = i as f32 / fade as f32;
++            for c in 0..channels {
++                output[count - (i + 1) * channels + c] *= gain;
++            }
++        }
++    }
++}
++
++// Ramp the two sides of a discontinuity separately. Mixing a much older
++// block into the new one can produce two audible attacks on the same beat.
++fn fade_boundary(ready: &mut VecDeque<f32>, boundary: usize, channels: usize) {
++    let fade = ((ready.len() - boundary) / channels).min(96);
++    for i in 0..fade {
++        let gain = (i + 1) as f32 / fade as f32;
++        for c in 0..channels {
++            ready[boundary + i * channels + c] *= gain;
++            if (i + 1) * channels <= boundary {
++                ready[boundary - (i + 1) * channels + c] *= gain;
+             }
+         }
+-        // fade-ins and cross-fades are rendered in the receive loop directly inside sample_buffer.
++    }
++}
+
+-        batch
++fn queue_audio(
++    ready: &mut VecDeque<f32>,
++    recovery: &mut Vec<f32>,
++    samples: &[f32],
++    lost: bool,
++    channels: usize,
++    batch: usize,
++    target: usize,
++) {
++    let batch_samples = batch * channels;
++    if lost {
++        recovery.clear();
++        if ready.len() < batch_samples {
++            ready.clear();
++        }
++    }
++    if !ready.is_empty() {
++        // Keep buffered audio in order through isolated loss instead of
++        // discarding the jitter reserve and rebuilding it from scratch.
++        let boundary = ready.len();
++        ready.extend(samples);
++        if lost {
++            fade_boundary(ready, boundary, channels);
++        }
+     } else {
+-        vec![0.; batch_frames_count * channels_count]
++        recovery.extend(samples);
++        if recovery.len() < (target + batch) * channels {
++            return;
++        }
++        ready.extend(recovery.drain(..));
++        fade_boundary(ready, 0, channels);
++        info!("Audio recovered");
++    }
++    if ready.len() > (2 * target + batch) * channels {
++        let keep = (target + batch) * channels;
++        ready.drain(..ready.len() - keep);
++        fade_boundary(ready, 0, channels);
++    }
++}
++
++#[cfg(test)]
++mod playback_tests {
++    use super::*;
++
++    #[test]
++    fn post_loss_packets_cannot_overtake_or_replay_a_recovery_fragment() {
++        let mut ready = VecDeque::from([1., 1., 2., 2.]);
++        let mut recovery = vec![];
++        queue_audio(&mut ready, &mut recovery, &[3., 3.], true, 2, 1, 3);
++        queue_audio(&mut ready, &mut recovery, &[4., 4.], false, 2, 1, 3);
++        assert_eq!(get_next_frame_batch(&mut ready, 2, 1), vec![1., 1.]);
++        assert_eq!(ready, [2., 2., 3., 3., 4., 4.]);
++        assert!(recovery.is_empty());
++    }
++
++    #[test]
++    fn second_loss_displaces_pending_audio() {
++        let mut ready = VecDeque::new();
++        let mut recovery = vec![];
++        queue_audio(&mut ready, &mut recovery, &[2., 2.], true, 1, 2, 2);
++        queue_audio(&mut ready, &mut recovery, &[0., 0.], true, 1, 2, 2);
++        queue_audio(&mut ready, &mut recovery, &[0., 0.], false, 1, 2, 2);
++        assert_eq!(ready, [0.; 4]);
++        assert!(recovery.is_empty());
++    }
++
++    #[test]
++    fn overflow_does_not_mix_old_transients_into_silence() {
++        let mut ready = VecDeque::from([1., 1., 2., 2.]);
++        let mut recovery = vec![];
++        queue_audio(&mut ready, &mut recovery, &[0., 0., 0., 0.], false, 1, 2, 2);
++        assert_eq!(ready, [0.; 4]);
++    }
++
++    #[test]
++    fn partial_stereo_callback_clears_the_tail_and_consumes_samples_once() {
++        let mut ready = VecDeque::from([1., -1., 2., -2.]);
++        let mut output = [9.; 6];
++        fill_audio(&mut ready, 2, &mut output);
++        assert_eq!(output, [0.5, -0.5, 0., 0., 0., 0.]);
++        fill_audio(&mut ready, 2, &mut output);
++        assert_eq!(output, [0.; 6]);
+     }
+ }
+
+@@ -439,6 +543,7 @@ pub fn receive_samples_loop(
+     average_buffer_frames_count: usize,
+ ) -> Result<()> {
+     let mut recovery_sample_buffer = vec![];
++    let mut last_packet = std::time::Instant::now();
+     while is_running() {
+         let data = match receiver.recv(Duration::from_millis(500)) {
+             Ok(data) => data,
+@@ -446,6 +551,9 @@ pub fn receive_samples_loop(
+             Err(ConnectionError::Other(e)) => return Err(e),
+         };
+         let (_, packet) = data.get()?;
++        let now = std::time::Instant::now();
++        let interrupted = now.duration_since(last_packet) >= Duration::from_millis(500);
++        last_packet = now;
+
+         let new_samples = packet
+             .chunks_exact(2)
+@@ -454,78 +562,21 @@ pub fn receive_samples_loop(
+
+         let mut sample_buffer_ref = sample_buffer.lock();
+
++        if interrupted {
++            sample_buffer_ref.clear();
++        }
+         if data.had_packet_loss() {
+             info!("Audio packet loss!");
+-
+-            if sample_buffer_ref.len() / channels_count < batch_frames_count {
+-                sample_buffer_ref.clear();
+-            } else {
+-                // clear remaining samples
+-                sample_buffer_ref.drain(batch_frames_count * channels_count..);
+-            }
+-
+-            recovery_sample_buffer.clear();
+-        }
+-
+-        if sample_buffer_ref.len() / channels_count < batch_frames_count {
+-            recovery_sample_buffer.extend(sample_buffer_ref.drain(..));
+-        }
+-
+-        if sample_buffer_ref.is_empty() || data.had_packet_loss() {
+-            recovery_sample_buffer.extend(&new_samples);
+-
+-            if recovery_sample_buffer.len() / channels_count
+-                > average_buffer_frames_count + batch_frames_count
+-            {
+-                // Fade-in
+-                for f in 0..batch_frames_count {
+-                    let volume = f as f32 / batch_frames_count as f32;
+-                    for c in 0..channels_count {
+-                        recovery_sample_buffer[f * channels_count + c] *= volume;
+-                    }
+-                }
+-
+-                if data.had_packet_loss()
+-                    && sample_buffer_ref.len() / channels_count == batch_frames_count
+-                {
+-                    // Add a fade-out to make a cross-fade.
+-                    for f in 0..batch_frames_count {
+-                        let volume = 1. - f as f32 / batch_frames_count as f32;
+-                        for c in 0..channels_count {
+-                            recovery_sample_buffer[f * channels_count + c] +=
+-                                sample_buffer_ref[f * channels_count + c] * volume;
+-                        }
+-                    }
+-
+-                    sample_buffer_ref.clear();
+-                }
+-
+-                sample_buffer_ref.extend(recovery_sample_buffer.drain(..));
+-                info!("Audio recovered");
+-            }
+-        } else {
+-            sample_buffer_ref.extend(&new_samples);
+-        }
+-
+-        // todo: use smarter policy with EventTiming
+-        let buffer_frames_size = sample_buffer_ref.len() / channels_count;
+-        if buffer_frames_size > 2 * average_buffer_frames_count + batch_frames_count {
+-            info!("Audio buffer overflow! size: {buffer_frames_size}");
+-
+-            let drained_samples = sample_buffer_ref
+-                .drain(0..(buffer_frames_size - average_buffer_frames_count) * channels_count)
+-                .collect::<Vec<_>>();
+-
+-            // Render a cross-fade.
+-            for f in 0..batch_frames_count {
+-                let volume = f as f32 / batch_frames_count as f32;
+-                for c in 0..channels_count {
+-                    let index = f * channels_count + c;
+-                    sample_buffer_ref[index] = sample_buffer_ref[index]
+-                        .mul_add(volume, drained_samples[index] * (1. - volume));
+-                }
+-            }
+         }
++        queue_audio(
++            &mut sample_buffer_ref,
++            &mut recovery_sample_buffer,
++            &new_samples,
++            data.had_packet_loss() || interrupted,
++            channels_count,
++            batch_frames_count,
++            average_buffer_frames_count,
++        );
+     }
+
+     Ok(())
+diff --git a/alvr/client_core/src/audio.rs b/alvr/client_core/src/audio.rs
+index f5e9bd4..a0f0a5a 100644
+--- a/alvr/client_core/src/audio.rs
++++ b/alvr/client_core/src/audio.rs
+@@ -6,91 +6,150 @@ use alvr_common::{
+ use alvr_session::AudioBufferingConfig;
+ use alvr_sockets::{StreamReceiver, StreamSender};
+ use ndk::audio::{
+-    AudioCallbackResult, AudioDirection, AudioError, AudioFormat, AudioPerformanceMode,
++    AudioCallbackResult, AudioDirection, AudioFormat, AudioPerformanceMode,
+     AudioSharingMode, AudioStreamBuilder,
+ };
+ use std::{
+     collections::VecDeque,
+-    mem, slice,
+-    sync::{mpsc, Arc},
++    slice,
++    sync::{
++        atomic::{AtomicBool, AtomicI32, Ordering},
++        Arc,
++    },
+     time::Duration,
+ };
+
+-const INPUT_SAMPLES_MAX_BUFFER_COUNT: usize = 20;
+-const INPUT_RECV_TIMEOUT: Duration = Duration::from_millis(20);
++static MUTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+-#[allow(unused_variables)]
+-pub fn record_audio_blocking(
+-    is_running: Arc<dyn Fn() -> bool + Send + Sync>,
+-    mut sender: StreamSender<()>,
+-    device: &AudioDevice,
+-    channels_count: u16,
+-    mute: bool,
+-) -> Result<()> {
+-    assert_eq!(
+-        channels_count, 1,
+-        "This code only supports mono microphone input"
+-    );
++#[no_mangle]
++pub extern "C" fn avtl_mute(mute: bool) {
++    MUTED.store(mute, std::sync::atomic::Ordering::Relaxed);
++}
+
+-    let sample_rate = device.input_sample_rate()?;
++// -1: no negotiated microphone, -2: capture failed, 0: off, positive: Android input device.
++static INPUT: AtomicI32 = AtomicI32::new(-1);
++static RECORDING: AtomicBool = AtomicBool::new(false);
++
++#[no_mangle]
++pub extern "C" fn avtl_microphone_state() -> i32 {
++    match INPUT.load(Ordering::Acquire) {
++        -1 => 0,
++        -2 => 4,
++        0 => 1,
++        _ if RECORDING.load(Ordering::Acquire) => 3,
++        _ => 2,
++    }
++}
+
+-    let error = Arc::new(Mutex::new(None::<AudioError>));
++#[no_mangle]
++pub extern "C" fn avtl_microphone(device: i32) {
++    INPUT
++        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
++            (old != -1 && device >= 0).then_some(device)
++        })
++        .ok();
++}
+
+-    let (samples_sender, samples_receiver) =
+-        mpsc::sync_channel::<Vec<u8>>(INPUT_SAMPLES_MAX_BUFFER_COUNT);
++pub fn microphone_loop(running: impl Fn() -> bool, mut sender: StreamSender<()>) {
++    INPUT.store(0, Ordering::Release);
++    while running() {
++        let device = INPUT.load(Ordering::Acquire);
++        if device <= 0 {
++            std::thread::sleep(INPUT_RECV_TIMEOUT);
++            continue;
++        }
++        let enabled = || running() && INPUT.load(Ordering::Acquire) == device;
++        let result = record_audio_blocking(enabled, &mut sender, device);
++        RECORDING.store(false, Ordering::Release);
++        if let Err(error) = result {
++            alvr_common::warn!("USB microphone stopped: {error}");
++            INPUT
++                .compare_exchange(device, -2, Ordering::AcqRel, Ordering::Acquire)
++                .ok();
++        }
++    }
++    INPUT.store(-1, Ordering::Release);
++}
+
++const INPUT_RECV_TIMEOUT: Duration = Duration::from_millis(20);
++
++fn record_audio_blocking(
++    is_running: impl Fn() -> bool,
++    sender: &mut StreamSender<()>,
++    device: i32,
++) -> Result<()> {
++    // Read on the microphone worker, not the Unity or AAudio callback thread.
++    // USB capture can arrive in bursts smaller than one 10 ms ALVR packet.
+     let stream = AudioStreamBuilder::new()?
+         .direction(AudioDirection::Input)
+         .channel_count(1)
+-        .sample_rate(sample_rate as _)
++        .device_id(device)
++        .sample_rate(48000)
++        .buffer_capacity_in_frames(4800)
+         .format(AudioFormat::PCM_I16)
+-        .performance_mode(AudioPerformanceMode::LowLatency)
++        .performance_mode(AudioPerformanceMode::None)
+         .sharing_mode(AudioSharingMode::Shared)
+-        .data_callback(Box::new(move |_, data_ptr, frames_count| {
+-            let buffer_size = frames_count as usize * mem::size_of::<i16>();
+-
+-            let mut sample_buffer =
+-                unsafe { slice::from_raw_parts(data_ptr as *mut u8, buffer_size) }.to_vec();
+-
+-            // it will block only when the channel is full
+-            samples_sender.send(sample_buffer).ok();
+-
+-            AudioCallbackResult::Continue
+-        }))
+-        .error_callback({
+-            let error = Arc::clone(&error);
+-            Box::new(move |_, e| *error.lock() = Some(e.into()))
+-        })
+         .open_stream()?;
+
+     // If configuration changed, the stream must be restarted
+     if stream.channel_count() != 1
+-        || stream.sample_rate() != sample_rate as i32
++        || stream.sample_rate() != 48000
+         || stream.format() != AudioFormat::PCM_I16
+     {
+         bail!("Invalid audio configuration");
+     }
+
++    if !is_running() {
++        return Ok(());
++    }
+     stream.request_start()?;
+
+-    while is_running() && error.lock().is_none() {
+-        while let Ok(sample_buffer) = samples_receiver.recv_timeout(INPUT_RECV_TIMEOUT) {
+-            let mut buffer = sender.get_buffer(&()).unwrap();
++    let result = (|| -> Result<()> {
++        let mut packet = [0_i16; 480];
++        let mut filled = 0;
++        while is_running() {
++            let remaining = &mut packet[filled..];
++            // ndk 0.9 maps every nonzero AAudio result to Err, including the
++            // positive frame count returned by a successful AAudioStream_read.
++            let read = unsafe {
++                stream.read(
++                    remaining.as_mut_ptr().cast(),
++                    remaining.len() as i32,
++                    20_000_000,
++                )
++            };
++            let count = match read {
++                Ok(frames) => frames as i32,
++                Err(status) => i32::from(status),
++            };
++            if count < 0 || count as usize > remaining.len() {
++                bail!("AAudio read failed ({count})");
++            }
++            filled += count as usize;
++            if filled < packet.len() {
++                continue;
++            }
++            if !is_running() {
++                break;
++            }
++            if stream.device_id() != device {
++                bail!("Selected microphone unavailable");
++            }
++            let samples = unsafe { slice::from_raw_parts(packet.as_ptr().cast::<u8>(), 960) };
++            let mut buffer = sender.get_buffer(&())?;
+             buffer
+-                .get_range_mut(0, sample_buffer.len())
+-                .copy_from_slice(&sample_buffer);
+-            sender.send(buffer).ok();
++                .get_range_mut(0, samples.len())
++                .copy_from_slice(samples);
++            sender.send(buffer)?;
++            RECORDING.store(true, Ordering::Release);
++            filled = 0;
+         }
+-    }
++        Ok(())
++    })();
+
+     // Note: request_stop() is asynchronous, and must be called always, even on error
+     stream.request_stop()?;
+-
+-    if let Some(e) = *error.lock() {
+-        return Err(e.into());
+-    }
+-
+-    Ok(())
++    result
+ }
+
+ #[allow(unused_variables)]
+@@ -128,19 +187,14 @@ pub fn play_audio_loop(
+         .data_callback({
+             let sample_buffer = Arc::clone(&sample_buffer);
+             Box::new(move |_, data_ptr, frames_count| {
+-                assert!(frames_count == batch_frames_count as i32);
+-
+-                let samples = alvr_audio::get_next_frame_batch(
+-                    &mut *sample_buffer.lock(),
+-                    2,
+-                    batch_frames_count as _,
+-                );
+-
+                 let out_frames = unsafe {
+                     // 2 channels
+                     slice::from_raw_parts_mut(data_ptr as *mut f32, frames_count as usize * 2)
+                 };
+-                out_frames.copy_from_slice(&samples);
++                alvr_audio::fill_audio(&mut sample_buffer.lock(), 2, out_frames);
++                if MUTED.load(std::sync::atomic::Ordering::Relaxed) {
++                    out_frames.fill(0.0);
++                }
+
+                 AudioCallbackResult::Continue
+             })
+diff --git a/alvr/client_core/src/c_api.rs b/alvr/client_core/src/c_api.rs
+index b69f7e9..729e6fe 100644
+--- a/alvr/client_core/src/c_api.rs
++++ b/alvr/client_core/src/c_api.rs
+@@ -483,6 +483,16 @@ pub extern "C" fn alvr_send_button(path_id: u64, value: AlvrButtonValue) {
+     }
+ }
+
++// Use the same latency estimate and cap as send_tracking. Do not predict the pose twice.
++#[no_mangle]
++pub extern "C" fn avtl_head_prediction_seconds() -> f32 {
++    CLIENT_CORE_CONTEXT.lock().as_ref().map_or(0.0, |context| {
++        context.get_total_prediction_offset()
++            .min(*context.connection_context.max_prediction.read())
++            .as_secs_f32()
++    })
++}
++
+ /// The view poses need to be in local space, as if the head is at the origin.
+ /// view_params: array of 2
+ #[no_mangle]
+diff --git a/alvr/client_core/src/connection.rs b/alvr/client_core/src/connection.rs
+index 357bd43..bcee587 100644
+--- a/alvr/client_core/src/connection.rs
++++ b/alvr/client_core/src/connection.rs
+@@ -166,6 +166,9 @@ fn connection_pipeline(
+                 DISCOVERY_RETRY_PAUSE,
+                 PeerType::Server(&listener_socket),
+             ) {
++                if pair.1 != std::net::IpAddr::V4(crate::sockets::selected_host()) {
++                    continue;
++                }
+                 set_hud_message(&event_queue, SUCCESS_CONNECT_MESSAGE);
+                 break pair;
+             }
+@@ -187,16 +190,13 @@ fn connection_pipeline(
+
+     *connection_state_lock = ConnectionState::Connecting;
+
+-    let microphone_sample_rate = AudioDevice::new_input(None)
+-        .to_con()?
+-        .input_sample_rate()
+-        .to_con()?;
++    let microphone_sample_rate = 48000;
+
+     dbg_connection!("connection_pipeline: Send stream capabilities");
+     proto_control_socket
+         .send(&ClientConnectionResult::ConnectionAccepted {
+             client_protocol_id: alvr_common::protocol_id_u64(),
+-            display_name: alvr_system_info::platform().to_string(),
++            display_name: "ALVR Beam".to_owned(),
+             server_ip,
+             streaming_capabilities: Some(
+                 alvr_packets::encode_video_streaming_capabilities(&VideoStreamingCapabilities {
+@@ -385,6 +385,16 @@ fn connection_pipeline(
+         thread::spawn(|| ())
+     };
+
++    #[cfg(target_os = "android")]
++    let microphone_thread = if settings.audio.microphone.enabled() {
++        let sender = stream_socket.request_stream(AUDIO);
++        let ctx = Arc::clone(&ctx);
++        thread::spawn(move || audio::microphone_loop(|| is_streaming(&ctx), sender))
++    } else {
++        thread::spawn(|| ())
++    };
++
++    #[cfg(not(target_os = "android"))]
+     let microphone_thread = if matches!(settings.audio.microphone, Switch::Enabled(_)) {
+         let device = AudioDevice::new_input(None).to_con()?;
+
+diff --git a/alvr/client_core/src/lib.rs b/alvr/client_core/src/lib.rs
+index 7af1711..72e0f46 100644
+--- a/alvr/client_core/src/lib.rs
++++ b/alvr/client_core/src/lib.rs
+@@ -92,8 +92,6 @@ impl ClientCoreContext {
+
+         #[cfg(target_os = "android")]
+         {
+-            dbg_client_core!("Getting permissions");
+-            alvr_system_info::try_get_permission(alvr_system_info::MICROPHONE_PERMISSION);
+             alvr_system_info::set_wifi_lock(true);
+         }
+
 diff --git a/alvr/client_core/src/sockets.rs b/alvr/client_core/src/sockets.rs
+index 914ec8f..8978999 100644
 --- a/alvr/client_core/src/sockets.rs
 +++ b/alvr/client_core/src/sockets.rs
-@@ -3,3 +3,16 @@
+@@ -1,6 +1,18 @@
+ use alvr_common::{anyhow::Result, ALVR_NAME};
+ use alvr_sockets::{CONTROL_PORT, LOCAL_IP};
  use std::net::{Ipv4Addr, UdpSocket};
 +use std::sync::atomic::{AtomicU32, Ordering};
 +
@@ -15,68 +590,15 @@ diff --git a/alvr/client_core/src/sockets.rs b/alvr/client_core/src/sockets.rs
 +pub fn selected_host() -> Ipv4Addr {
 +    Ipv4Addr::from(HOST.load(Ordering::Acquire))
 +}
- 
+
  pub struct AnnouncerSocket {
-@@ -23,3 +36,3 @@
+     socket: UdpSocket,
+@@ -22,7 +34,7 @@ impl AnnouncerSocket {
+
+     pub fn announce_broadcast(&self) -> Result<()> {
          self.socket
 -            .send_to(&self.packet, (Ipv4Addr::BROADCAST, CONTROL_PORT))?;
 +            .send_to(&self.packet, (selected_host(), CONTROL_PORT))?;
- 
-diff --git a/alvr/client_core/src/connection.rs b/alvr/client_core/src/connection.rs
---- a/alvr/client_core/src/connection.rs
-+++ b/alvr/client_core/src/connection.rs
-@@ -165,3 +165,6 @@
-                 PeerType::Server(&listener_socket),
-             ) {
-+                if pair.1 != std::net::IpAddr::V4(crate::sockets::selected_host()) {
-+                    continue;
-+                }
-                 set_hud_message(&event_queue, SUCCESS_CONNECT_MESSAGE);
-@@ -191,6 +194,3 @@
--    let microphone_sample_rate = AudioDevice::new_input(None)
--        .to_con()?
--        .input_sample_rate()
--        .to_con()?;
-+    let microphone_sample_rate = 48000;
- 
-     dbg_connection!("connection_pipeline: Send stream capabilities");
-@@ -200,3 +200,3 @@
--            display_name: alvr_system_info::platform().to_string(),
-+            display_name: "ALVR Beam".to_owned(),
-             server_ip,
-             streaming_capabilities: Some(
-@@ -231,2 +231,3 @@
--    let settings = stream_config.settings;
-+    let mut settings = stream_config.settings;
-+    settings.audio.microphone = Switch::Disabled;
-     let negotiated_config = stream_config.negotiated_config;
-diff --git a/alvr/client_core/src/audio.rs b/alvr/client_core/src/audio.rs
---- a/alvr/client_core/src/audio.rs
-+++ b/alvr/client_core/src/audio.rs
-@@ -19,2 +19,9 @@
-+static MUTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-+
-+#[no_mangle]
-+pub extern "C" fn avtl_mute(mute: bool) {
-+    MUTED.store(mute, std::sync::atomic::Ordering::Relaxed);
-+}
-+
- const INPUT_SAMPLES_MAX_BUFFER_COUNT: usize = 20;
- const INPUT_RECV_TIMEOUT: Duration = Duration::from_millis(20);
-@@ -143,3 +150,7 @@
--                out_frames.copy_from_slice(&samples);
-+                if MUTED.load(std::sync::atomic::Ordering::Relaxed) {
-+                    out_frames.fill(0.0);
-+                } else {
-+                    out_frames.copy_from_slice(&samples);
-+                }
- 
-                 AudioCallbackResult::Continue
-diff --git a/alvr/client_core/src/lib.rs b/alvr/client_core/src/lib.rs
---- a/alvr/client_core/src/lib.rs
-+++ b/alvr/client_core/src/lib.rs
-@@ -130,4 +130,2 @@
--            dbg_client_core!("Getting permissions");
--            alvr_system_info::try_get_permission(alvr_system_info::MICROPHONE_PERMISSION);
-             alvr_system_info::set_wifi_lock(true);
-         }
+
+         Ok(())
+     }

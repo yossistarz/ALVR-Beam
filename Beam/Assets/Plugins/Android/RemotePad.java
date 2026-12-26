@@ -14,23 +14,28 @@ final class RemotePad extends View {
     private final float scale;
     private final int slop;
     private final BeamStick stick;
+    private final PadGesture gesture;
+    final PadModifiers modifiers;
     final PadButton left, right;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private float x, y, startX, startY, dx, dy, scroll;
+    private float x, y, startX, startY, dx, dy;
     private boolean drag, moved, multiple;
     private final Runnable hold = this::startDrag;
 
-    RemotePad(PcControls pc, int mode) {
+    RemotePad(PcControls pc, int mode, float zoomGain, boolean wheelZoom, Runnable updateModifiers) {
         super(pc.getContext());
         this.pc = pc;
         this.mode = mode;
         scale = getResources().getDisplayMetrics().density;
         slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
         stick = new BeamStick(slop,72*scale);
-        left = new PadButton(value -> pc.send(-5,value),pc::postDelayed);
-        right = new PadButton(value -> pc.send(-6,value),pc::postDelayed);
+        modifiers = new PadModifiers(pc::sendPadKey,pc::send,updateModifiers);
+        gesture = new PadGesture(pc::send,scale,slop,zoomGain,wheelZoom ? modifiers : null);
+        left = new PadButton(value -> modifiers.button(-5,value),pc::postDelayed);
+        right = new PadButton(value -> modifiers.button(-6,value),pc::postDelayed);
         setContentDescription(mode == 0 ? "Slide for right thumbstick. Tap to select. Hold, then slide to use the trigger and stick together." : mode == 1
-            ? "Pinch to select" : "Slide to move. Tap to click. Hold still to drag. Two fingers to scroll.");
+            ? "Pinch to select" : "Slide to move. Tap to click. Hold still to drag. Slide two fingers horizontally or vertically to scroll. Tap with two fingers to right-click."
+                + (wheelZoom || pc.zoomSupported() ? " Pinch to zoom." : ""));
         setBackground(RemotePanel.round(0xff23252e, 26, scale));
         setClipToOutline(true);
     }
@@ -84,7 +89,7 @@ final class RemotePad extends View {
         paint.setTextSize(13);
         c.drawText(drag ? "Slide to drag · Lift to release" : stick.triggerHeld() ? "Slide to move the stick · Lift to release" :
             mode == 0 ? "Tap to select · Hold for trigger" : mode == 1 ? "Thumb and index finger"
-            : "Tap to click · Two fingers to scroll",0,baseline+24,paint);
+            : "Two fingers: tap for right-click · Slide to scroll",0,baseline+24,paint);
     }
 
     private void startDrag() {
@@ -104,10 +109,12 @@ final class RemotePad extends View {
         finish(false);
         left.cancel();
         right.cancel();
+        modifiers.reset();
     }
 
     private void finish(boolean released) {
         removeCallbacks(hold);
+        gesture.end();
         if (mode == 0) {
             BeamStick.Gesture result = stick.end();
             if (result == BeamStick.Gesture.TRIGGER) pc.action("up");
@@ -119,6 +126,7 @@ final class RemotePad extends View {
             else left.cancel();
         }
         drag = false;
+        if (mode == 2) modifiers.pad(false);
         setPressed(false);
         invalidate();
     }
@@ -141,12 +149,13 @@ final class RemotePad extends View {
                     postDelayed(hold,Math.max(0,e.getDownTime()+BeamStick.HOLD_MS-SystemClock.uptimeMillis()));
                 }
                 else {
+                    modifiers.pad(true);
                     if (pc.eager()) requestUnbufferedDispatch(e);
                     startX = x = e.getX();
                     startY = y = e.getY();
                     moved = left.held() || right.held();
                     multiple = false;
-                    dx = dy = scroll = 0;
+                    dx = dy = 0;
                     postDelayed(hold,Math.max(0,e.getDownTime()+DRAG_HOLD_MS-SystemClock.uptimeMillis()));
                 }
                 break;
@@ -154,9 +163,20 @@ final class RemotePad extends View {
                 if (mode == 0) { cancel(); break; }
                 left.finishTap();
                 right.finishTap();
+                int original = e.getActionIndex() == 0 ? 1 : 0;
+                if (multiple || e.getPointerCount() != 2 ||
+                    Math.hypot(e.getX(original)-startX,e.getY(original)-startY) >= slop) moved = true;
                 multiple = true;
-                y = (e.getY(0) + e.getY(1)) / 2;
                 removeCallbacks(hold);
+                if (e.getPointerCount() == 2 && !drag && !left.held() && !right.held())
+                    gesture.begin(e.getX(0),e.getY(0),e.getX(1),e.getY(1),pc.zoomSupported());
+                else gesture.end();
+                break;
+            case MotionEvent.ACTION_POINTER_UP:
+                if (mode == 2 && e.getPointerCount() == 2 && !moved && !drag &&
+                        !left.held() && !right.held() && (e.getFlags() & MotionEvent.FLAG_CANCELED) == 0)
+                    gesture.lift(e.getActionIndex(),e.getX(0),e.getY(0),e.getX(1),e.getY(1));
+                else gesture.end();
                 break;
             case MotionEvent.ACTION_MOVE:
                 if (mode == 0 && isPressed()) {
@@ -172,13 +192,10 @@ final class RemotePad extends View {
                 }
                 if (mode != 2 || !isPressed()) break;
                 if (multiple) {
-                    if (e.getPointerCount() < 2 || drag) break;
-                    float center = (e.getY(0) + e.getY(1)) / 2;
-                    scroll += (center-y)/scale*4;
-                    int delta = Math.round(scroll);
-                    if (delta != 0) pc.send(-3,delta);
-                    scroll -= delta;
-                    y = center;
+                    if (e.getPointerCount() == 1) gesture.remaining(e.getX(),e.getY());
+                    if (e.getPointerCount() != 2 || drag) break;
+                    if (left.held() || right.held()) gesture.end();
+                    else gesture.move(e.getX(0),e.getY(0),e.getX(1),e.getY(1));
                 } else {
                     if (!moved && Math.hypot(e.getX()-startX,e.getY()-startY) < slop) break;
                     // A new pointer movement must not drag a previous short tap.
@@ -204,8 +221,11 @@ final class RemotePad extends View {
                 break;
             case MotionEvent.ACTION_UP:
                 if (mode == 0 && isPressed()) stick.move(e.getX(),e.getY());
-                if (mode == 2 && isPressed() && !drag && !moved && !multiple && !right.held())
-                    left.tap(SystemClock.uptimeMillis());
+                if (mode == 2 && isPressed() && !drag && !moved && !left.held() && !right.held()) {
+                    if (!multiple) left.tap(SystemClock.uptimeMillis());
+                    else if (gesture.rightTap(e.getX(),e.getY(),e.getEventTime()-e.getDownTime()))
+                        right.tap(SystemClock.uptimeMillis());
+                }
                 finish(true);
                 break;
             case MotionEvent.ACTION_CANCEL: finish(false); break;

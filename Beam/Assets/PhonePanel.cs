@@ -32,6 +32,7 @@ namespace Avtl
         readonly RectTransform panel;
         readonly Text brand;
         readonly Action scan, end, recenter, audio;
+        readonly Action<string> glasses;
         Action connectAnyway;
         readonly Action<IPAddress> connect;
         readonly OverlayState visibility;
@@ -47,6 +48,7 @@ namespace Avtl
         bool lastHands, lastMuted;
         float nextFrameReport;
         int reportedChecks;
+        int lastMicrophone = -1;
         AndroidJavaClass pc;
 #else
         Text inputStatus, overlayButton;
@@ -54,8 +56,10 @@ namespace Avtl
         BeamInput input;
         readonly Sprite rounded;
 
-        public PhonePanel(Action scan, Action<IPAddress> connect, Action end, Action recenter, Action audio, OverlayState visibility)
+        public PhonePanel(Action scan, Action<IPAddress> connect, Action end, Action recenter, Action audio,
+            OverlayState visibility, Action<string> glasses = null)
         {
+            this.glasses = glasses;
             this.visibility = visibility;
 #if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
             Warp = (WarpMode)Mathf.Clamp(PlayerPrefs.GetInt("warp",0),0,2);
@@ -201,16 +205,59 @@ namespace Avtl
 #endif
         }
 
-        public void UpdateRemote(int lateChecks, int lateFrames)
+        public void SetWearing(int state)
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+            pc?.CallStatic("wearing",state);
+#endif
+        }
+
+        public void UpdateGlasses(int dof, bool supportsSix, bool switching, int neckStrength, GlassesLevel brightness,
+            GlassesLevel dimming, string hint, string message)
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+            pc?.CallStatic("glasses",dof,supportsSix,switching,neckStrength,brightness.Value,brightness.Count,
+                dimming.Value,dimming.Count,brightness.Requested >= 0 || dimming.Requested >= 0,hint,message);
+#endif
+        }
+
+        public void UpdateHeadPrediction(HeadPrediction prediction, bool positional)
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+            pc?.CallStatic("headPrediction",(int)prediction.Mode,prediction.LimitMs,prediction.HorizonMs,
+                prediction.RotationPercent,positional ? prediction.PositionPercent : -1,prediction.EstimateFlags);
+#endif
+        }
+
+        public void AdjustVolume(int direction)
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+            pc?.CallStatic("volume",direction);
+#endif
+        }
+
+        public void UpdateRemote(Alvr stream)
         {
             if (input == null || glassesOnly) return;
 #if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
             if (pc == null) return;
+            int lateChecks = stream.LateChecks, lateFrames = stream.LateFrames;
+            int mic = stream.MicrophoneState;
+            if (mic != lastMicrophone)
+            {
+                lastMicrophone = mic;
+                pc.CallStatic("microphone",mic);
+            }
             input.ReadPad(pc.CallStatic<long>("readPad"));
             for (int i = 0; i < 16; i++)
             {
                 string action = pc.CallStatic<string>("pollAction");
                 if (string.IsNullOrEmpty(action)) break;
+                if (action.StartsWith("quick",StringComparison.Ordinal))
+                {
+                    glasses?.Invoke(action);
+                    continue;
+                }
                 switch (action)
                 {
                     case "tap": input.Touch(true); input.Touch(false); break;
@@ -227,6 +274,8 @@ namespace Avtl
                     case "center": recenter(); break;
                     case "steam": input.Dashboard(); break;
                     case "mute": audio(); break;
+                    case "mic": stream.SetMicrophone(pc.CallStatic<int>("micDevice")); break;
+                    case "micOff": stream.SetMicrophone(0); break;
                     case "end": end(); return;
                     case "calibrate0": case "calibrate1":
                         if (!input.Calibrate(action[9]-'0')) pc.CallStatic("switchFailed",input.Hands);
@@ -311,6 +360,7 @@ namespace Avtl
             pc.CallStatic("close");
             pc.Dispose();
             pc = null;
+            lastMicrophone = -1;
             lastTracking = lastDetail = null;
 #endif
         }
@@ -480,10 +530,10 @@ namespace Avtl
                 }
                 else
                 {
-                    Label(panel, status, 0, -370, 52, Ink, true);
+                    Label(panel, status, 0, -370, status?.Length > 21 ? 42 : 52, Ink, true);
                     Label(panel, address, 0, -260, 36, Muted);
                     if (client != null) Label(panel, client, 0, -90, 46, Accent, true);
-                    Label(panel, client == null ? "Keep ALVR Beam Streamer and SteamVR open on the PC." :
+                    Label(panel, client == null ? "Keep ALVR Beam Streamer open on the PC." :
                         "In ALVR Beam Streamer, match this ID and choose Trust & connect.", 0, 50, 29, Muted);
                     Button("Cancel", 310, end);
                 }

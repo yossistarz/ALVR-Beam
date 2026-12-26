@@ -16,6 +16,7 @@ internal sealed class PcInput(Action<InputEvent> deliver, Action<string>? report
     private readonly HashSet<int> down = new();
     private MousePrediction? mouse;
     private int source = -1, strength;
+    private bool zooming;
 
     private void Move(Vector2 delta)
     {
@@ -74,6 +75,18 @@ internal sealed class PcInput(Action<InputEvent> deliver, Action<string>? report
             report?.Invoke("");
         }
         else if (mouse.Report(Environment.TickCount64, idle:true) is string stats) report?.Invoke(stats);
+    }
+
+    // Protocol 3: -12 carries the finger separation in 1/10000 of the starting span.
+    internal void Pinch(int scale)
+    {
+        if (scale != 0 && scale is < 1250 or > 40000)
+            throw new InvalidDataException("Invalid touchpad zoom scale");
+        if (scale == 0 && !zooming) return;
+        if (!zooming && mouse != null) Move(mouse.Settle());
+        zooming = scale != 0;
+        bool ctrl = down.Contains(0xa2) || down.Contains(0xa3);
+        deliver(new(-12,ctrl ? 1 : 0,scale));
     }
 
     internal static int VirtualKey(int key) => key switch
@@ -144,6 +157,7 @@ internal sealed class PcInput(Action<InputEvent> deliver, Action<string>? report
 
     private void Release()
     {
+        Pinch(0);
         foreach (int code in down.ToArray())
         {
             deliver(new(1, code, 0));
@@ -153,8 +167,9 @@ internal sealed class PcInput(Action<InputEvent> deliver, Action<string>? report
     public void Dispose() => Release();
 }
 
-internal static class WindowsInput
+internal sealed class WindowsInput(Action<string> notice)
 {
+    private readonly TouchpadZoom zoom = new(notice);
     // x64 Win32 INPUT: a 4-byte tag followed by an aligned MOUSEINPUT/KEYBDINPUT union.
     [StructLayout(LayoutKind.Explicit, Size = 40)]
     struct NativeInput
@@ -172,10 +187,41 @@ internal static class WindowsInput
     [DllImport("user32.dll", SetLastError = true)]
     static extern uint SendInput(uint count, ref NativeInput input, int size);
     [DllImport("user32.dll")]
+    static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")]
     static extern uint MapVirtualKeyW(uint code, uint type);
 
-    public static void Send(InputEvent ev)
+    private static void ZoomWheel(int delta, bool remoteCtrl)
     {
+        // Keep the modifier local to this batch and never release the user's own Ctrl.
+        var wheel = new NativeInput { mouseFlags = 0x0800, data = delta };
+        if (remoteCtrl || GetAsyncKeyState(0x11) < 0)
+        {
+            if (SendInput(1,ref wheel,Marshal.SizeOf<NativeInput>()) != 1)
+                throw new Win32Exception(Marshal.GetLastWin32Error(),"Windows refused zoom input.");
+            return;
+        }
+        Span<NativeInput> batch = stackalloc NativeInput[3];
+        batch[0] = new NativeInput { type = 1, vk = 0xa2, scan = 0x1d };
+        batch[1] = wheel;
+        batch[2] = batch[0];
+        batch[2].keyFlags = 2;
+        uint sent = SendInput(3,ref batch[0],Marshal.SizeOf<NativeInput>());
+        if (sent == 3) return;
+        int error = Marshal.GetLastWin32Error();
+        if (sent != 0 && SendInput(1,ref batch[2],Marshal.SizeOf<NativeInput>()) != 1)
+            throw new Win32Exception(Marshal.GetLastWin32Error(),"Windows refused to release Ctrl after zoom.");
+        throw new Win32Exception(error,"Windows refused zoom input.");
+    }
+
+    public void Send(InputEvent ev)
+    {
+        if (ev.Kind == -12)
+        {
+            int delta = zoom.Update(ev.Value);
+            if (delta != 0) ZoomWheel(delta,ev.Code != 0);
+            return;
+        }
         var n = new NativeInput();
         if (ev.Kind == -8)
         {

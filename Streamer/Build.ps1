@@ -1,12 +1,18 @@
 # Run with PowerShell 7.4+ and .NET 10. Does not install drivers or launch SteamVR.
+param([switch]$Direct,[string]$OutputDirectory)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = Split-Path $PSScriptRoot
-$output = "$root\Build\Windows"
+$output = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { "$root\Build\Windows" }
 if (Get-Process AVTL.Streamer -ErrorAction SilentlyContinue | Where-Object Path -eq "$output\AVTL.Streamer.exe") {
     throw 'Close ALVR Beam Streamer before publishing the Windows build.'
 }
 dotnet publish "$PSScriptRoot\AVTL.Streamer.csproj" -c Release --nologo -o $output
+if ($Direct) {
+    & "$root\Native\BuildDirect.ps1" -Output $output
+    Get-Item "$output\AVTL.Streamer.exe", "$output\beam_server_core.dll"
+    return
+}
 if (!(Test-Path "$output\ALVR\ALVR Dashboard.exe")) {
     New-Item -ItemType Directory -Force "$root\.deps" | Out-Null
     $archive = "$root\.deps\alvr.zip"

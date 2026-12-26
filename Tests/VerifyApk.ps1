@@ -15,8 +15,11 @@ foreach ($tag in "package: name='com.avtl.beam'", "application-label:'ALVR Beam'
                  'android.permission.INTERNET', 'android.permission.WAKE_LOCK', 'android.permission.ACCESS_WIFI_STATE') {
     if (!$app.Contains($tag)) { throw "Missing $tag" }
 }
-if ($app.Contains('android.permission.RECORD_AUDIO')) { throw 'Unexpected microphone access in playback-only build' }
+if (!$app.Contains('android.permission.RECORD_AUDIO')) { throw 'Missing optional headset microphone permission' }
 $manifest = & "$tools\aapt.exe" dump xmltree $apk AndroidManifest.xml | Out-String
+if ($manifest -notmatch 'unityplayer\.SkipPermissionsDialog[^\r\n]*\r?\n[^\r\n]*0xffffffff') {
+    throw 'Microphone permission must be requested only from the remote'
+}
 if (!$manifest.Contains('nreal_sdk') -or !$manifest.Contains('1|XrealLight|2|XrealAir')) {
     throw 'XREAL runtime metadata missing'
 }

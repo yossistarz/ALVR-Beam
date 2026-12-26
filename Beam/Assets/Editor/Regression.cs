@@ -386,12 +386,189 @@ namespace Avtl
             Debug.Log("AVTL TEST: Two hand replays, independent pinch, loss, outline and cursor passed");
         }
 
+        static void CheckHeadPrediction()
+        {
+            foreach (int hz in new[] { 60, 72, 90 })
+            {
+                var predictor = new HeadPrediction();
+                float dt = 1f / hz, distance = 0, yaw = 0;
+                double now = 0;
+                Vector3 linear = default, spin = default;
+                void Sample(float speed, float turn, float horizon = .07f, bool stopped = false)
+                {
+                    now += dt;
+                    if (!stopped)
+                    {
+                        distance += speed * dt;
+                        yaw += turn * dt * Mathf.Rad2Deg;
+                    }
+                    linear = Vector3.forward * speed;
+                    spin = Vector3.up * turn;
+                    predictor.Adjust(now,horizon,Vector3.forward * distance,Quaternion.Euler(0,yaw,0),
+                        ref linear,ref spin);
+                }
+
+                for (int i = 0; i < 8; i++) Sample(.5f,1);
+                Require(linear == .5f * Vector3.forward && spin == Vector3.up,
+                    "Steady motion lost its ALVR lead");
+                // Brake at 5 m/s². Compare the projected stop against v²/(2a).
+                Sample(.25f + 5 * dt,1);
+                Sample(.25f,1);
+                float stop = .25f * .25f / 10;
+                Require(Mathf.Abs(linear.z * .07f - stop) < .002f && spin == Vector3.up,
+                    "Linear braking overshot the stop or reduced a steady turn");
+                Sample(-.25f,1);
+                Require(linear == Vector3.zero && spin == Vector3.up,
+                    "A reversal must immediately cancel only the reversing lead");
+                for (int i = 0; i < 6; i++) Sample(-.25f,1);
+                Sample(-.25f,.4f);
+                Require(linear == Vector3.back * .25f && spin.y >= 0 && spin.y < .15f,
+                    "Angular braking affected translation or kept a full turn of lead");
+                Sample(-.25f,-.4f);
+                Require(spin == Vector3.zero, "A turn reversal was extrapolated");
+                Sample(-.25f,-.4f,stopped:true);
+                Require(linear == Vector3.zero && spin == Vector3.zero,
+                    "A stationary pose inherited residual sensor velocity");
+                for (int i = 0; i < 6; i++) Sample(.5f,1);
+                Sample(0,0);
+                Require(linear == Vector3.zero && spin == Vector3.zero, "Stopped motion retained a lead");
+                Sample(.5f,1,0);
+                Require(linear == Vector3.zero && spin == Vector3.zero, "Disabled prediction gained a lead");
+                now += .2;
+                Sample(.5f,1);
+                Require(linear == Vector3.zero && spin == Vector3.zero, "Stale timing affected a recovered pose");
+                predictor.Reset();
+                Sample(.5f,1);
+                Require(linear == Vector3.zero && spin == Vector3.zero, "Recenter inherited prediction history");
+
+                predictor.Select(HeadPredictionMode.Off);
+                Sample(.5f,1);
+                Require(linear == Vector3.zero && spin == Vector3.zero, "Off still predicted motion");
+                predictor.Select(HeadPredictionMode.Original);
+                Sample(.5f,1);
+                Sample(-.5f,-1);
+                Require(linear == .5f * Vector3.back && spin == Vector3.down,
+                    "Original mode must pass ALVR the unmodified velocities");
+
+                int previous = 101;
+                foreach (var strength in new[]{HeadPredictionMode.Gentle,HeadPredictionMode.Balanced,HeadPredictionMode.Strong})
+                {
+                    predictor.Select(strength);
+                    for (int i = 0; i < 6; i++) Sample(.5f,1);
+                    Sample(.5f - 4 * dt,1);
+                    Require(predictor.PositionPercent > 0 && predictor.PositionPercent < previous &&
+                        predictor.RotationPercent == 100, "Braking strength did not independently change position lead");
+                    previous = predictor.PositionPercent;
+                }
+
+                void PoseOnly(bool positional = true, float sensorTurn = 0)
+                {
+                    now += dt;
+                    linear = Vector3.zero;
+                    spin = Vector3.up * sensorTurn;
+                    predictor.Adjust(now,.07f,Vector3.forward * distance,Quaternion.Euler(0,yaw,0),
+                        ref linear,ref spin,positional);
+                }
+                predictor.Reset();
+                PoseOnly();
+                distance += .5f * dt;
+                PoseOnly();
+                Require(linear == Vector3.zero, "A single position change created a lead");
+                for (int i = 0; i < 6; i++)
+                {
+                    distance += .5f * dt;
+                    yaw += dt * Mathf.Rad2Deg;
+                    PoseOnly();
+                }
+                Require(predictor.EstimateFlags == 3 && Mathf.Abs(linear.z * .07f - .015f) < .0001f &&
+                    Mathf.Abs(spin.y * .07f - .03f) < .0001f, "Auto did not cap pose-only lead at 30 ms");
+                distance -= .5f * dt;
+                PoseOnly();
+                Require(linear == Vector3.zero && spin == Vector3.zero && predictor.EstimateFlags == 0,
+                    "Pose-only prediction coasted through a reversal or stop");
+                predictor.SetLimit(15);
+                for (int i = 0; i < 8; i++)
+                {
+                    distance += .5f * dt;
+                    yaw += dt * Mathf.Rad2Deg;
+                    PoseOnly(sensorTurn:1);
+                }
+                Require(predictor.EstimateFlags == 2 && Mathf.Abs(linear.z * .07f - .0075f) < .0001f &&
+                    Mathf.Abs(spin.y * .07f - .015f) < .0001f, "Mixed pose and sensor lead ignored the limit");
+                predictor.Reset();
+                for (int i = 0; i < 6; i++)
+                {
+                    distance += .5f * dt;
+                    yaw += dt * Mathf.Rad2Deg;
+                    PoseOnly(false);
+                }
+                Require(predictor.EstimateFlags == 1 && linear == Vector3.zero && spin.y > 0,
+                    "3DoF should estimate only angular velocity");
+                predictor.Select(HeadPredictionMode.Original);
+                for (int i = 0; i < 5; i++)
+                {
+                    distance += .5f * dt;
+                    yaw += dt * Mathf.Rad2Deg;
+                    PoseOnly();
+                }
+                Require(linear == Vector3.zero && spin == Vector3.zero, "Original synthesized missing velocities");
+            }
+        }
+
+        static void CheckNeckCompensation()
+        {
+            var head = new HeadTranslation();
+            var forward = Quaternion.identity;
+            var right = Quaternion.Euler(0,90,0);
+            var spin = Vector3.up;
+            var point = new Vector3(.3f,1.5f,.2f);
+            head.Sample(Tracking.Rotation,point,forward,0);
+            head.Sample(Tracking.Rotation,point,right,0);
+            Require(head.Position == Vector3.zero && head.Velocity(point,spin) == Vector3.zero &&
+                head.EffectiveWarp(WarpMode.Focus) == WarpMode.Rotation,"Off must keep 3DoF rotation-only");
+            head.Sample(Tracking.Rotation,point,forward,100);
+            head.Sample(Tracking.Rotation,point,right,100);
+            var turn = new Vector3(.08f,0,-.08f);
+            Require(Vector3.Distance(head.Position,turn) < .00001f &&
+                Vector3.Distance(head.Velocity(point,spin),Vector3.back*.08f) < .00001f &&
+                (head.Anchor+head.Position).sqrMagnitude < 1e-10f,
+                "Neck rotation must move the head and input origin together with tangential velocity");
+            Require(head.EffectiveWarp(WarpMode.Focus) == WarpMode.Focus &&
+                head.EffectiveWarp(WarpMode.Rotation) == WarpMode.Rotation &&
+                head.EffectiveWarp(WarpMode.Off) == WarpMode.Off,"Neck model overrode stabilization choice");
+            head.Sample(Tracking.Rotation,point,forward,100);
+            Require(head.Position.sqrMagnitude < 1e-10f,"Returning to neutral left positional drift");
+            head.Sample(Tracking.Rotation,point,Quaternion.Euler(30,0,0),100);
+            Require(head.Position.y < 0 && head.Position.z > 0,"Looking down should move eyes down and forward");
+            var before = head.Position;
+            head.Sample(Tracking.Rotation,point,Quaternion.Euler(30,0,0),50);
+            Require(Vector3.Distance(head.Position,before) < .00001f,"Changing neck strength jumped");
+            head.Reset(true);
+            head.Sample(Tracking.Rotation,point,forward,50);
+            head.Sample(Tracking.Rotation,point,right,50);
+            Require(Vector3.Distance(head.Position,turn*.5f) < .00001f,"Half-strength radius or recenter failed");
+            head.Reset(false);
+            head.Sample(Tracking.Rotation,point,forward,50);
+            Require(Vector3.Distance(head.Position,turn*.5f) < .00001f,"Tracking recovery jumped");
+            head.Sample(Tracking.Position,point,forward,100);
+            head.Sample(Tracking.Position,point+Vector3.right*.1f,right,100);
+            Require(Vector3.Distance(head.Position,turn*.5f+Vector3.right*.1f) < .00001f &&
+                head.Velocity(point,spin) == point,"6DoF must use only measured motion after rebasing");
+            before = head.Position;
+            head.Sample(Tracking.Rotation,Vector3.zero,right,50);
+            head.Sample(Tracking.Rotation,Vector3.zero,right,0);
+            head.Sample(Tracking.Rotation,Vector3.zero,forward,0);
+            Require(Vector3.Distance(head.Position,before) < .00001f,"3DoF switch or disabling compensation jumped");
+        }
+
         public static void Run()
         {
             Require(SystemInfo.graphicsDeviceType != GraphicsDeviceType.Null, "GPU required (do not use -nographics)");
             Require(Marshal.SizeOf<StereoFrame>() == 88 && Marshal.OffsetOf<StereoFrame>("right").ToInt32() == 44,
                 "ALVR stereo ABI mismatch");
             Directory.CreateDirectory("../Build/DeviceTests");
+            CheckHeadPrediction();
+            CheckNeckCompensation();
             CheckBeam();
             var scene = EditorSceneManager.NewPreviewScene();
             var camera = new GameObject("Measurement camera").AddComponent<Camera>();
@@ -467,8 +644,11 @@ namespace Avtl
                 Require(poll.BeforeRender(7,IntPtr.Zero,Empty) == 0 && poll.Current.right.position.z == 25,
                     "Busy renderer must preserve the previous image");
                 poll.Begin(8,FrameTiming.Normal,IntPtr.Zero,Empty);
-                Require(poll.BeforeRender(8,IntPtr.Zero,Latest) == 0 && reads == 1,
-                    "Fast response off unexpectedly polled at render time");
+                Require(poll.BeforeRender(8,IntPtr.Zero,Latest) == 25 && reads == 2 &&
+                    poll.BeforeRender(8,IntPtr.Zero,Latest) == 0, "Idle stream missed a late frame or submitted twice");
+                poll.Begin(9,FrameTiming.Normal,IntPtr.Zero,Latest);
+                Require(poll.BeforeRender(9,IntPtr.Zero,Latest) == 0 && reads == 3,
+                    "Idle stream replaced an already scheduled frame");
                 var shown = new StereoFrame();
                 int held = 0;
                 for (int frame = 0; frame < 120; frame++)

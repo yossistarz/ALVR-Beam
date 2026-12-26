@@ -75,6 +75,44 @@ public class SessionTests
     }
 
     [Fact]
+    public async Task DirectReconnectWaitsForThePreviousSessionButRejectsOtherPeers()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var host = new Host(direct:true);
+        using var listener = new UdpClient(new IPEndPoint(IPAddress.Loopback,0));
+        var advertise = host.Advertise(listener,timeout.Token);
+        using var beam = new UdpClient(0);
+        async Task Check(VideoProbe probe)
+        {
+            await beam.SendAsync(Encoding.ASCII.GetBytes(probe.Query),(IPEndPoint)listener.Client.LocalEndPoint!);
+            var packet = await beam.ReceiveAsync(timeout.Token);
+            probe.Receive(Encoding.ASCII.GetString(packet.Buffer));
+        }
+
+        var reconnect = new VideoProbe();
+        host.Handle(VideoSession(state:"Streaming"));
+        await Check(reconnect);
+        Assert.True(reconnect.Responded);
+        Assert.Null(reconnect.Error);
+        Assert.Null(reconnect.Server);
+        host.Handle(VideoSession(state:"Disconnecting"));
+        await Check(reconnect);
+        Assert.Null(reconnect.Error);
+        Assert.Null(reconnect.Server);
+        host.Handle(VideoSession(1920,false,false));
+        await Check(reconnect);
+        Assert.NotNull(reconnect.Server);
+
+        host.Handle("""{"event_type":{"id":"Session","data":{"client_connections":{"other":{"current_ip":"192.0.2.4","trusted":true,"connection_state":"Streaming"}}}}}"""u8.ToArray());
+        var other = new VideoProbe();
+        await Check(other);
+        Assert.NotNull(other.Error);
+        Assert.Null(other.Server);
+        await timeout.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => advertise);
+    }
+
+    [Fact]
     public async Task VideoProbeRequiresTheRightAttemptAndARefreshedDriverAfterRestart()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -267,8 +305,70 @@ public class SessionTests
     }
 
     [Fact]
+    public void GlassesLevelsUseHardwareBoundsAndRequireConfirmation()
+    {
+        int count = 3, actual = 1;
+        var writes = new List<int>();
+        var tint = new GlassesLevel((ref int n) => { n = count; return true; },
+            (ref int level) => { level = actual; return true; },
+            level => { writes.Add(level); return true; });
+        Assert.False(tint.Request(1));
+        Assert.True(tint.Refresh());
+        Assert.Empty(writes);
+        Assert.False(tint.Request(-1));
+        Assert.False(tint.Request(3));
+        Assert.True(tint.Request(2));
+        Assert.False(tint.Request(0));
+        Assert.Equal(1,tint.Value);
+        Assert.False(tint.Refresh());
+        Assert.Equal(1,tint.Value);
+        Assert.True(tint.Request(0));
+        actual = 0;
+        Assert.True(tint.Refresh());
+        Assert.Equal(0,tint.Value);
+        count = 0;
+        Assert.False(tint.Refresh());
+        Assert.False(tint.Request(0));
+        Assert.Equal(new[] {2,0},writes);
+    }
+
+    [Fact]
+    public void GlassesButtonCyclesFromReportedTintAndWrapsWithoutRepeatingPendingWrites()
+    {
+        int value = 2, writes = 0;
+        var tint = new GlassesLevel((ref int n) => { n = 3; return true; },
+            (ref int n) => { n = value; return true; },
+            n => { value = n; writes++; return true; });
+        Assert.True(tint.Cycle());
+        Assert.Equal(0,value);
+        Assert.False(tint.Cycle());
+        Assert.Equal(1,writes);
+        Assert.True(tint.Refresh());
+        Assert.True(tint.Cycle());
+        Assert.Equal(1,value);
+    }
+
+    [Fact]
+    public void UnsupportedOrDeniedGlassesControlsDoNotAssumeAWorkingLevel()
+    {
+        var missing = new GlassesLevel((ref int n) => throw new EntryPointNotFoundException(),
+            (ref int level) => throw new InvalidOperationException(),_ => throw new InvalidOperationException());
+        Assert.False(missing.Refresh());
+        Assert.False(missing.Request(0));
+        var brightness = new GlassesLevel((ref int n) => { n = 8; return true; },
+            (ref int value) => { value = 7; return true; },_ => false);
+        Assert.True(brightness.Refresh());
+        Assert.False(brightness.Request(6));
+        Assert.Equal(7,brightness.Value);
+        Assert.Equal(-1,brightness.Requested);
+    }
+
+    [Fact]
     public void TrackingRequiresRotationAndRecoversAfterPositionLoss()
     {
+        Assert.False(TrackingPolicy.UsePosition(false,6));
+        Assert.False(TrackingPolicy.UsePosition(true,3));
+        Assert.True(TrackingPolicy.UsePosition(true,6));
         Assert.Equal(Tracking.None, TrackingPolicy.Resolve(false, true, true));
         Assert.Equal(Tracking.Rotation, TrackingPolicy.Resolve(true, false, true));
         Assert.Equal(Tracking.Rotation, TrackingPolicy.Resolve(true, true, false));

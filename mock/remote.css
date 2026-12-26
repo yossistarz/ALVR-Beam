@@ -104,6 +104,12 @@ main {
 .shortcuts { gap:4px }
 .shortcuts button { flex:auto; height:44px; font-size:13px; background:#343742; border-radius:8px }
 .shortcuts button:hover { background:#494c58 }
+.lock-hint { text-align:center; padding:5px 0; font-size:12px }
+.track .shortcuts button { touch-action:none; user-select:none; color:#b8bbc7 }
+.track .shortcuts button[aria-pressed=true] { color:var(--orange) }
+.track .shortcuts button.locked { background:#173b32; color:var(--green); box-shadow:none }
+.track .shortcuts svg { display:none; width:15px; height:15px }
+.track .shortcuts .locked svg { display:block }
 .onboard { text-align:center; justify-content:center; gap:16px; padding:18px 5px }
 .brandline,.ready { display:flex; justify-content:center; align-items:center; gap:5px; font-weight:600 }
 .brandline { font-size:18px }
@@ -137,6 +143,8 @@ main {
 .grab { background:#ffffff34; width:36px; height:4px; border-radius:4px; margin:0 auto 10px }
 .sheet>.icon,.approval>.icon { margin:0 auto; width:36px; height:36px; color:var(--orange) }
 .sheet .badge,.approval .badge { justify-content:center; font-size:14px }
+.sheet .level { text-align:left; font-weight:600; margin-top:6px }
+.sheet .level input { display:block; width:100%; height:36px; accent-color:var(--orange) }
 .systemrow { justify-content:space-between; font-size:14px; padding:10px 0 }
 .code { background:#090b1075; letter-spacing:.055em; border:1px solid #ffffff16; padding:15px 6px; border-radius:12px; font:600 19px Consolas,monospace }
 #monitor { min-width:0; width:100%; --dim:#626671 }

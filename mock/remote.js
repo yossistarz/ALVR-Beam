@@ -1,5 +1,6 @@
 (() => {
 Object.assign(paths, {
+  sliders: '<path d="M3 5h3m4 0h11M3 12h11m4 0h3M3 19h3m4 0h11"/><circle cx="8" cy="5" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="19" r="2"/>',
   pointer: '<path d="m5 3 15 10-7 1-3 7z"/>',
   hands: '<path d="M7 13V5a1.5 1.5 0 0 1 3 0v6-8a1.5 1.5 0 0 1 3 0v8-7a1.5 1.5 0 0 1 3 0v8-5a1.5 1.5 0 0 1 3 0v8a7 7 0 0 1-12 5l-5-7a1.7 1.7 0 0 1 2.5-2z"/>',
   pad: '<rect x="2" y="4" width="20" height="16" rx="3"/><path d="M2 15h20m-10 0v5"/>',
@@ -31,6 +32,9 @@ const top = title => `<div class="bar">${square('back','back','Back')}<h2>${titl
 const action = (id, title) => btn(id, title, 'primary');
 const clamp = n => Math.max(2, Math.min(97, n));
 const options = {
+  neck: ['Neck compensation','Off','25%','50%','75%','100%'],
+  zoom: ['Pinch zoom','Native','Fine Ctrl + wheel'],
+  gain: ['Zoom sensitivity','1×','0.5×','1.5×','2×','3×'],
   height: ['Pointer height','Low','Eye'],
   overlay: ['Local overlay','Auto','Show','Hide'],
   targets: ['Target visibility','Show','Hide'],
@@ -65,7 +69,7 @@ function reset(firstRun) {
   pairing = null;
   pendingMode = null;
   prefs = {paired: !firstRun, input: !firstRun, glasses: !firstRun, win: false,
-    mouse: false, keyboard: false, muted: false};
+    mouse: false, keyboard: false, muted: false, dof: 6, brightness: 5, tint: 2};
   for (const key of Object.keys(options)) prefs[key] = preference(key);
   mode = 'pointer';
   text = '';
@@ -126,6 +130,7 @@ function settings() {
         ${row(prefs.paired ? 'input' : 'pair','pc','Keyboard & mouse','Send input to GAMING-PC',inputState,prefs.input)}
         ${row('bluetooth','bt','Bluetooth devices', prefs.keyboard || prefs.mouse ?
           [prefs.keyboard && 'Keyboard',prefs.mouse && 'Mouse'].filter(Boolean).join(' + ')+' connected' : 'Or use the phone controls', 'Manage')}
+        ${setup ? '' : row('zoom','mouse','Pinch zoom','All apps',prefs.zoom)+row('gain','focus','Zoom sensitivity','Touchpad',prefs.gain)}
       </div>
       ${setup ? '<small class="tip">No accessories? Pair PC input to use the phone keyboard and touchpad.</small>' : ''}
       <h3>Android permissions</h3>
@@ -144,7 +149,10 @@ function settings() {
 
 function keyboard() {
   return `<div class="typing">
-    <div class="keytitle"><strong>Type on PC</strong>${btn('pad','Done','link')}</div>
+    <div class="keytitle shortcuts">
+      ${['Left','Up','Down','Right'].map((name,i) => btn('shortcut:'+name,'←↑↓→'[i],'',name+' arrow')).join('')}
+      ${btn('pad','Done','link')}
+    </div>
     <textarea id="type" aria-label="Type on PC" dir="auto" inputmode="text" placeholder="Type in any language…" autocomplete="off" maxlength="160"></textarea>
     <small id="shortcut-hint" aria-live="polite">Tap a modifier, then the next key.</small>
     <div class="shortcuts">
@@ -159,8 +167,11 @@ function surface() {
   if (mode === 'keyboard') return keyboard();
   if (mode === 'pad') return `<div class="track">
     <div class="touch zone" tabindex="0" role="button" aria-label="Move cursor">
-      ${icon('mouse')}<strong>Slide to move</strong><small>Tap to click · Two fingers to scroll</small>
-    </div><div class="clicks">${btn('click','Left click')}${btn('right','Right click')}</div>
+      ${icon('mouse')}<strong>Slide to move</strong><small>Scroll both ways · Pinch to zoom ${prefs.gain}</small>
+    </div><small class="lock-hint">Swipe down to lock · Tap the locked key to release</small>
+    <div class="shortcuts">${['Ctrl','Shift','Alt','Win'].map(key =>
+      `<button data-do="modifier:${key}" aria-pressed="false">${icon('lock')}${key}</button>`).join('')}</div>
+    <div class="clicks">${btn('click','Left click')}${btn('right','Right click')}</div>
   </div>`;
   const hands = mode === 'hands';
   return btn('tap',`<span class="target"><span>${icon(mode)}</span></span>
@@ -171,7 +182,8 @@ function surface() {
 function controller() {
   const missing = !prefs.win || !prefs.glasses || !prefs.input;
   return `<div class="controller">
-    <div class="bar"><div class="title"><strong><i></i>GAMING-PC</strong><small>${icon('glasses')} Air 2 Ultra · 6DoF</small></div>
+    <div class="bar"><div class="title"><strong><i></i>GAMING-PC</strong><small>${icon('glasses')} Air 2 Ultra · ${prefs.dof}DoF</small></div>
+    ${square('quick','sliders','Quick settings')}
     ${square('settings','gear','Settings',missing ? 'attention' : '')}${square('end','power','End stream','stop')}</div>
     <div class="modes">${Object.entries(modes).map(([id,title]) =>
       btn(id, icon(id)+title,mode === id ? 'selected' : '')).join('')}</div>
@@ -196,6 +208,14 @@ function sheetContent() {
       ${action('permission',prefs[sheet] ? 'Turn off' : 'Allow')}`;
   }
   switch (sheet) {
+    case 'quick': return `<h2>Quick settings</h2><p>Air 2 Ultra · ${prefs.dof}DoF</p>
+      <h3>Head tracking</h3><div class="shortcuts">${[3,6].map(dof =>
+        `<button data-do="dof:${dof}" aria-pressed="${prefs.dof === dof}">${dof}DoF</button>`).join('')}</div>
+      ${prefs.dof === 3 ? `<h3>Neck compensation</h3><div class="shortcuts">${options.neck.slice(1).map(level =>
+        `<button data-do="neck:${level}" aria-pressed="${prefs.neck === level}">${level}</button>`).join('')}</div>
+        <small>Estimates movement as you turn your head. Leaning still requires 6DoF.</small>` : ''}
+      ${[['brightness','Glasses brightness',8],['tint','Electrochromic dimming',3]].map(([key,name,max]) =>
+        `<label class="level">${name}<input type="range" aria-label="${name}" data-level="${key}" min="1" max="${max}" value="${prefs[key]}"></label>`).join('')}`;
     case 'pair': return `${icon('lock')}<h2>Pair PC input</h2>
       <p>Check that this code matches ALVR Beam Streamer. Confirm on both devices.</p>${code()}
       <p>${pairing.pc ? 'PC approved' : 'Waiting for PC approval'}</p>
@@ -208,7 +228,7 @@ function sheetContent() {
       <div class="group">${['mouse','keyboard'].map(key => row('bt:'+key,key,key === 'mouse' ? 'Mouse' : 'Keyboard',
         prefs[key] ? 'Connected' : 'Available nearby',prefs[key] ? 'Disconnect' : 'Pair',prefs[key])).join('')}</div>`;
     case 'end': return `<h2>End stream?</h2><p>Your PC and input pairing will be remembered.</p>${action('disconnect','End stream')}`;
-    case 'height': case 'overlay': case 'targets': case 'warp': {
+    case 'zoom': case 'gain': case 'height': case 'overlay': case 'targets': case 'warp': {
       const [title,...values] = options[sheet];
       return `<h2>${title}</h2>${values.map(v => btn('option:'+v,v+(v === prefs[sheet] ? icon('check') : ''),'ghost')).join('')}`;
     }
@@ -247,7 +267,7 @@ function windows() {
     settings: ['Everything in one place', 'Check what’s off, change permissions or manage your paired devices.'],
     pointer: ['Beam pointer', 'Slide for the stick alone. Hold for 250 ms first to slide with the trigger pressed.'],
     hands: ['Hand tracking', 'Point with your fingers and pinch to select. Tap the hand to simulate a pinch.'],
-    pad: ['Touchpad', 'Drag on the pad to move the pointer on the desktop above.'],
+    pad: ['Touchpad', 'Tap with two fingers for right-click. Slide both to scroll or pinch to zoom.'],
     keyboard: ['System keyboard', 'Use your usual keyboard and language. Try Ctrl + Shift + Esc.']
   };
   const [title,hint] = pairing ? ['Compare both codes','Confirm on the Beam and allow input on the PC. Either order works.'] :
@@ -272,7 +292,7 @@ function render() {
   $('#remote').innerHTML = screen === 'remote' ? controller() : screen === 'connect' ? connect() : settings();
   $('#remote').inert = Boolean(sheet);
   $('#sheet').innerHTML = sheet ? `<div class="sheet" role="dialog" aria-label="Remote options">
-    <div class="grab"></div>${sheetContent()}${btn('close',sheet === 'bluetooth' ? 'Done' : 'Cancel','ghost')}</div>` : '';
+    <div class="grab"></div>${sheetContent()}${btn('close',['bluetooth','quick'].includes(sheet) ? 'Done' : 'Cancel','ghost')}</div>` : '';
   windows();
   if (!sheet && $('#type')) $('#type').focus({preventScroll:true});
 }
@@ -289,18 +309,43 @@ function modifiers() {
   return [...document.querySelectorAll('.shortcuts [aria-pressed="true"]')];
 }
 
+function releaseTemporary() {
+  modifiers().filter(button => !button.classList.contains('locked'))
+    .forEach(button => button.setAttribute('aria-pressed','false'));
+}
+
 function shortcut(key) {
   const held = modifiers();
   const chord = [...held.map(button => button.textContent),key].join(' + ');
-  held.forEach(button => button.setAttribute('aria-pressed','false'));
-  $('#shortcut-hint').textContent = chord;
-  $('#type').focus({preventScroll:true});
+  releaseTemporary();
+  if ($('#type')) {
+    $('#shortcut-hint').textContent = chord;
+    $('#type').focus({preventScroll:true});
+  }
   feedback(chord);
 }
 
 // Keep the native keyboard and its composition session open when tapping the strip.
 document.addEventListener('pointerdown', event => {
   if (event.target.closest('.shortcuts button')) event.preventDefault();
+  const key = event.target.closest('.track .shortcuts button');
+  if (!key) return;
+  key.setPointerCapture(event.pointerId);
+  const x = event.clientX, y = event.clientY;
+  key.onpointerup = up => {
+    const dx = up.clientX-x, dy = up.clientY-y;
+    if (dy >= 24 && dy > Math.abs(dx)) {
+      key.classList.add('locked');
+      key.setAttribute('aria-pressed','true');
+    }
+    if (Math.hypot(dx,dy) > 8) key.dataset.swiped = 'true';
+  };
+  delete key.dataset.swiped;
+});
+window.addEventListener('blur', () => {
+  if (mode !== 'pad') return;
+  modifiers().forEach(button => button.classList.remove('locked'));
+  releaseTemporary();
 });
 
 document.addEventListener('beforeinput', event => {
@@ -340,8 +385,10 @@ document.addEventListener('click', event => {
     case 'allow': confirm('pc'); break;
     case 'reject': pairing = null; sheet = 'declined'; break;
     case 'close': pairing = null; pendingMode = null; sheet = ''; break;
-    case 'end': case 'bluetooth': case 'input': case 'win': case 'glasses':
-    case 'height': case 'overlay': case 'targets': case 'warp': sheet = key; break;
+    case 'dof': prefs.dof = Number(value); break;
+    case 'neck': prefs.neck = preference('neck',value); break;
+    case 'quick': case 'end': case 'bluetooth': case 'input': case 'win': case 'glasses':
+    case 'zoom': case 'gain': case 'height': case 'overlay': case 'targets': case 'warp': sheet = key; break;
     case 'option': prefs[sheet] = preference(sheet, value); sheet = ''; break;
     case 'bt': prefs[value] = !prefs[value]; break;
     case 'permission': prefs[sheet] = !prefs[sheet]; sheet = ''; break;
@@ -359,12 +406,16 @@ document.addEventListener('click', event => {
     case 'center': cursor = [50,50]; message = 'View recentered'; break;
     case 'sound': prefs.muted = !prefs.muted; message = prefs.muted ? 'Audio muted' : 'Audio on'; break;
     case 'steam': dashboard = !dashboard; break;
-    case 'tap': case 'click': return feedback(mode === 'hands' ? 'Pinch detected' : 'Left click');
-    case 'right': return feedback('Right click');
+    case 'tap': return feedback(mode === 'hands' ? 'Pinch detected' : 'Left click');
+    case 'click': return shortcut('Left click');
+    case 'right': return shortcut('Right click');
     case 'shortcut': return shortcut(value);
     case 'modifier': {
       const button = event.target.closest('button');
+      if (event.detail && button.dataset.swiped) return;
+      button.classList.remove('locked');
       button.setAttribute('aria-pressed', button.getAttribute('aria-pressed') !== 'true');
+      if (mode === 'pad') return;
       $('#shortcut-hint').textContent = modifiers().map(b => b.textContent).join(' + ') || 'Tap a modifier, then the next key.';
       $('#type').focus({preventScroll:true});
       return;
@@ -376,6 +427,7 @@ document.addEventListener('click', event => {
 });
 
 document.addEventListener('input', e => {
+  if (e.target.dataset.level) prefs[e.target.dataset.level] = Number(e.target.value);
   if (e.target.id !== 'type') return;
   text = e.target.value;
   if ($('#query')) $('#query').textContent = text || 'Search on Windows';
@@ -408,13 +460,17 @@ $('#remote').onpointermove = e => {
   if (!dx && !dy) return;
   moved = true;
   fingers.set(e.pointerId,[e.clientX,e.clientY]);
-  if (fingers.size > 1) return feedback(dy < 0 ? 'Scroll down' : 'Scroll up');
+  if (fingers.size > 1) return feedback(Math.abs(dx) > Math.abs(dy) ?
+    (dx < 0 ? 'Scroll right' : 'Scroll left') : (dy < 0 ? 'Scroll down' : 'Scroll up'));
   cursor = [clamp(cursor[0]+dx*.36),clamp(cursor[1]+dy*.48)];
   $('#cursor').style.left = cursor[0]+'%';
   $('#cursor').style.top = cursor[1]+'%';
 };
 $('#remote').onpointerup = e => {
-  if (fingers.delete(e.pointerId) && !moved) feedback('Left click');
+  if (fingers.delete(e.pointerId) && !fingers.size) {
+    if (!moved) shortcut('Left click');
+    else releaseTemporary();
+  }
 };
 $('#remote').onpointercancel = e => fingers.delete(e.pointerId);
 reset(location.hash === '#setup');

@@ -157,6 +157,8 @@ namespace Avtl
 
     public static class TrackingPolicy
     {
+        public static bool UsePosition(bool supported, int preferredDof) => supported && preferredDof != 3;
+
         public static bool HoldLastView(bool streaming, float secondsSincePose) =>
             streaming && secondsSincePose >= 0 && secondsSincePose < .15f;
 

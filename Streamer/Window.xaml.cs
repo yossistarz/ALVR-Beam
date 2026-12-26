@@ -17,20 +17,109 @@ public partial class StreamerWindow : Window
     private readonly CancellationTokenSource stop = new();
     private static readonly string ManualVideo = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AVTL","manual-video");
-    private readonly Host host = new(!File.Exists(ManualVideo));
+    private readonly Host host;
+    private readonly BeamExchange exchange;
+    private readonly bool direct;
+    private static readonly string LaunchFile = Path.Combine(Path.GetDirectoryName(ManualVideo)!,"direct-app.json");
+    private DirectAppSettings app = new();
+    private ProcessStartInfo? restart;
+    private bool live, launching;
+    private Task? directTask;
+    private readonly System.Windows.Threading.DispatcherTimer heartbeat = new() { Interval = TimeSpan.FromMilliseconds(200) };
     private readonly SteamScene scene = new();
     private readonly InputServer input;
     private Task? inputTask;
     private readonly System.Windows.Threading.DispatcherTimer sceneTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
     [STAThread]
-    public static void Main() => new Application().Run(new StreamerWindow());
+    public static void Main(string[] args)
+    {
+        using var instance = new Mutex(true,@"Local\ALVRBeam.Streamer",out bool owner);
+        bool direct = args.Contains("--direct");
+        if (!owner || IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(p => p.Port == Discovery.Port))
+        {
+            MessageBox.Show("Close the other Streamer before switching modes.","ALVR Beam");
+            return;
+        }
+        if (direct && DirectBlocked())
+        {
+            MessageBox.Show("Exit SteamVR and any other ALVR server before starting Direct.","ALVR Beam");
+            return;
+        }
+        var application = new Application();
+        var window = new StreamerWindow(direct);
+        application.Run(window);
+        instance.ReleaseMutex();
+        instance.Dispose();
+        if (window.restart != null)
+        {
+            try { Process.Start(window.restart)?.Dispose(); }
+            catch (Win32Exception ex) { MessageBox.Show(ex.Message,"ALVR Beam"); }
+        }
+    }
 
-    public StreamerWindow()
+    private static bool DirectBlocked() => Process.GetProcessesByName("vrserver").Length != 0 ||
+        IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(p => p.Port is 8082 or 18082);
+
+    private void SwitchMode(object sender, RoutedEventArgs e)
+    {
+        if (!direct && DirectBlocked())
+        {
+            Notice.Text = "Exit SteamVR and the ALVR server before switching to Direct.";
+            return;
+        }
+        var folder = AppContext.BaseDirectory;
+        string required = direct ? Path.Combine("ALVR","ALVR Dashboard.exe") : "beam_server_core.dll";
+        if (!File.Exists(Path.Combine(folder,required)))
+        {
+            string sibling = Path.GetFullPath(Path.Combine(folder,"..",direct ? "Windows" : "Direct"));
+            if (File.Exists(Path.Combine(sibling,required)) && File.Exists(Path.Combine(sibling,"AVTL.Streamer.exe")))
+                folder = sibling;
+            else if (!direct)
+            {
+                Notice.Text = "Build Direct beside the Windows build before switching.";
+                return;
+            }
+        }
+        if (live && MessageBox.Show(this,"Switching modes disconnects the active stream. Continue?",
+            "ALVR Beam",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        restart = new ProcessStartInfo(Path.Combine(folder,"AVTL.Streamer.exe"),direct ? "" : "--direct") {
+            WorkingDirectory = folder, UseShellExecute = false
+        };
+        SwitchButton.IsEnabled = false;
+        Close();
+    }
+
+    public StreamerWindow(bool direct)
     {
         InitializeComponent();
+        this.direct = direct;
+        exchange = new BeamExchange(direct);
+        host = new Host(direct || !File.Exists(ManualVideo),direct);
+        if (direct)
+        {
+            SteamButton.Visibility = Visibility.Collapsed;
+            Compatibility.Visibility = Visibility.Collapsed;
+            SwitchButton.Content = "Switch to SteamVR";
+            DirectApp.Visibility = Visibility.Visible;
+            try { app = DirectAppSettings.Load(LaunchFile); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+            { Notice.Text = "Cannot read Direct app preference. Choose the app again."; }
+            ShowApp();
+            Heading.Text = "Starting Direct";
+        }
+        heartbeat.Tick += (_,_) =>
+        {
+            PublishStatus();
+            if (!direct || !host.BeamLive || !app.Enabled || launching) return;
+            long waiting = exchange.Fallback.Claim(Environment.TickCount64);
+            if (waiting != 0) StartDirectApp(waiting);
+        };
+        heartbeat.Start();
         Compatibility.IsChecked = host.AutomaticCompatibility;
         host.VideoStatus += message => VideoInfo.Text = message;
-        input = new InputServer(host.IsStreaming, PcIdentity.Load, PcIdentity.PairingFile, WindowsInput.Send);
+        var windows = new WindowsInput(message => Dispatcher.InvokeAsync(() => Notice.Text = message));
+        input = new InputServer(host.IsStreaming, PcIdentity.Load, PcIdentity.PairingFile, windows.Send);
+        input.Wearing += exchange.SetWearing;
         input.Status += (message, pending) => Dispatcher.InvokeAsync(() => InputStatus(message, pending));
         input.MouseStats += text => Dispatcher.InvokeAsync(() =>
         {
@@ -47,17 +136,36 @@ public partial class StreamerWindow : Window
         {
             if (stop.IsCancellationRequested) return;
             args.Cancel = true;
+            heartbeat.Stop();
             StopSession();
             stop.Cancel();
             host.Dispose();
             if (inputTask != null) await inputTask;
+            if (directTask != null) await directTask;
+            exchange.Dispose();
             await Dispatcher.InvokeAsync(Close);
         };
     }
 
     private async void Start(object sender, RoutedEventArgs args)
     {
-        if (DashboardCount() > 1) Notice.Text = "Multiple ALVR Dashboards are running. Keep only one open before connecting.";
+        if (direct)
+        {
+            var binary = Environment.GetEnvironmentVariable("ALVR_BEAM_FFMPEG");
+            if (string.IsNullOrEmpty(binary))
+                binary = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';')
+                    .Where(Path.IsPathFullyQualified).Select(p => Path.Combine(p,"ffmpeg.exe")).FirstOrDefault(File.Exists);
+            if (binary == null || !Path.IsPathFullyQualified(binary) || !File.Exists(binary) ||
+                !File.Exists(Path.Combine(AppContext.BaseDirectory,"beam_server_core.dll")))
+            {
+                Heading.Text = "Direct is unavailable";
+                Detail.Text = "Build the Direct server and set ALVR_BEAM_FFMPEG to the full path of ffmpeg.exe.";
+                return;
+            }
+            string encoder = Environment.GetEnvironmentVariable("ALVR_BEAM_ENCODER") ?? "auto";
+            directTask = RunDirect(binary,encoder);
+        }
+        else if (DashboardCount() > 1) Notice.Text = "Multiple ALVR Dashboards are running. Keep only one open before connecting.";
         var ips = NetworkInterface.GetAllNetworkInterfaces()
             .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
             .SelectMany(n => n.GetIPProperties().UnicastAddresses)
@@ -66,6 +174,98 @@ public partial class StreamerWindow : Window
         inputTask = ServeInput();
         try { await Task.WhenAll(Discover(), Watch(), inputTask); }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+    }
+
+    private void PublishStatus()
+    {
+        exchange.Publish(host.BeamLive);
+        string state = host.BeamLive ? exchange.WearingText : "Idle";
+        Transport.Text = (direct ? "Direct" : "SteamVR") + "  /  " + state;
+    }
+
+    private async Task RunDirect(string binary,string encoder)
+    {
+        try
+        {
+            await Task.Run(() => {
+                DirectServer.Initialize(Path.Combine(Path.GetDirectoryName(ManualVideo)!,"Direct"));
+                try
+                {
+                    var server = new DirectServer(exchange,binary,encoder,
+                        text => Dispatcher.InvokeAsync(() => Notice.Text = text),
+                        (w,h) => Dispatcher.Invoke(() => DirectWaiting.Render(w,h)), () => host.DirectAdapter);
+                    server.Run(stop.Token);
+                }
+                finally { DirectServer.Shutdown(); }
+            });
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or Win32Exception or ArgumentException
+            or InvalidOperationException or DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
+        {
+            if (!stop.IsCancellationRequested) Notice.Text = "Direct stopped: " + e.Message;
+        }
+    }
+
+    private void ShowApp()
+    {
+        AppName.Text = Path.GetFileName(app.Executable) ?? "No app selected";
+        AppName.ToolTip = app.Executable;
+        AutoLaunch.IsChecked = app.Enabled;
+        AutoLaunch.IsEnabled = StartApp.IsEnabled = app.Executable != null;
+    }
+
+    private void SaveApp(DirectAppSettings settings)
+    {
+        try
+        {
+            settings.Save(LaunchFile);
+            app = settings;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        { Notice.Text = ex.Message; }
+        ShowApp();
+    }
+
+    private void ChooseApp(object sender,RoutedEventArgs e)
+    {
+        var picker = new Microsoft.Win32.OpenFileDialog {
+            Title = "Choose a Direct app", Filter = "Applications and batch files (*.exe;*.bat)|*.exe;*.bat"
+        };
+        if (picker.ShowDialog(this) == true) SaveApp(new DirectAppSettings(picker.FileName));
+    }
+
+    private void ChangeLaunch(object sender,RoutedEventArgs e) =>
+        SaveApp(app with { Enabled = AutoLaunch.IsChecked == true });
+
+    private void LaunchApp(object sender,RoutedEventArgs e)
+    {
+        exchange.Fallback.ManualStart();
+        StartDirectApp(0);
+    }
+
+    private async void StartDirectApp(long waiting)
+    {
+        if (launching || stop.IsCancellationRequested) return;
+        var selected = app;
+        bool Needed() => !stop.IsCancellationRequested && ReferenceEquals(selected,Volatile.Read(ref app)) &&
+            (waiting == 0 || host.BeamLive && exchange.Fallback.StillWaiting(waiting));
+        launching = true;
+        DirectApp.IsEnabled = false;
+        try
+        {
+            bool started = await Task.Run(() => selected.Start(Needed));
+            if (Needed()) Notice.Text = started ? "Starting Direct app…" : "Direct app is already running.";
+        }
+        catch (Exception ex) when (ex is IOException or Win32Exception or InvalidOperationException or
+            UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            if (Needed()) Notice.Text = "Could not start Direct app: " + ex.Message;
+        }
+        finally
+        {
+            launching = false;
+            DirectApp.IsEnabled = true;
+        }
     }
 
     private async void ChangeCompatibility(object sender, RoutedEventArgs e)
@@ -159,13 +359,13 @@ public partial class StreamerWindow : Window
             catch (Exception ex) when (ex is HttpRequestException or WebSocketException or InvalidOperationException
                 or JsonException or KeyNotFoundException or InvalidDataException or TaskCanceledException)
             {
-                Detail.Text = ex is HttpRequestException
+                Detail.Text = direct ? "Waiting for the local Direct server." : ex is HttpRequestException
                     ? "Open ALVR, start SteamVR, then check the ALVR driver. Retrying automatically."
                     : ex.Message;
             }
             Service.Text = "ALVR 20.14.1  /  Offline";
             StopSession();
-            Heading.Text = "Waiting for SteamVR";
+            Heading.Text = direct ? "Waiting for Direct" : "Waiting for SteamVR";
             Devices.Children.Clear();
             Statistics.Text = "";
             await Task.Delay(2000, stop.Token);
@@ -174,8 +374,13 @@ public partial class StreamerWindow : Window
 
     private void Refresh(Client[] clients)
     {
-        bool live = clients.Any(c => c.Trusted && c.State == "Streaming");
-        if (clients.Any(c => c.Trusted && c.State == "Streaming" && c.Name is "ALVR Beam" or "AVTL Beam Pro")) sceneTimer.Start();
+        bool connected = host.BeamLive;
+        live = clients.Any(c => c.Trusted && c.State == "Streaming");
+        PublishStatus();
+        if (connected)
+        {
+            if (!direct) sceneTimer.Start();
+        }
         else StopSession();
         bool waiting = clients.Any(c => !c.Trusted);
         Service.Text = "ALVR 20.14.1  /  Online";
@@ -226,6 +431,22 @@ public partial class StreamerWindow : Window
     private void Steam(object sender, RoutedEventArgs e) => Launch("steam://rungameid/250820");
     private void Dashboard(object sender, RoutedEventArgs e)
     {
+        if (direct)
+        {
+            string dashboard = Path.Combine(AppContext.BaseDirectory,"Beam Dashboard.exe");
+            if (!File.Exists(dashboard)) Notice.Text = "Build the ALVR Direct Dashboard first.";
+            else if (Process.GetProcessesByName("Beam Dashboard").Length != 0)
+                Notice.Text = "The ALVR Direct Dashboard is already open.";
+            else
+            {
+                var info = new ProcessStartInfo(dashboard) { UseShellExecute = false };
+                foreach (var gpu in DirectGpu.Available())
+                    info.ArgumentList.Add($"{gpu.Setting}:{gpu.Name} (GPU {gpu.Index})");
+                try { Process.Start(info)?.Dispose(); }
+                catch (Win32Exception ex) { Notice.Text = ex.Message; }
+            }
+            return;
+        }
         if (DashboardCount() != 0)
         {
             Notice.Text = "ALVR Dashboard is already running. Use the open window instead of launching another copy.";

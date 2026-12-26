@@ -19,6 +19,10 @@ public sealed class Host : IDisposable
     private readonly ConcurrentDictionary<string, (IPEndPoint Peer, long Time)> waiting = new();
     private UdpClient? advertiser;
     private volatile IPAddress? streamingPeer;
+    private volatile bool beamLive;
+    private readonly bool direct;
+    public bool BeamLive => beamLive;
+    internal volatile int DirectAdapter;
     private sealed record VideoReply(string Status, long ReceivedAt);
     private volatile VideoReply video = new(VideoProbe.Waiting,0);
     private string server = Guid.NewGuid().ToString("N");
@@ -31,8 +35,9 @@ public sealed class Host : IDisposable
     public event Action<Client[]>? Clients;
     public event Action<Performance>? Metrics;
 
-    public Host(bool automaticCompatibility = true) : this(8082)
+    public Host(bool automaticCompatibility = true, bool direct = false) : this(direct ? 18082 : 8082)
     {
+        this.direct = direct;
         AutomaticCompatibility = automaticCompatibility;
     }
 
@@ -66,9 +71,12 @@ public sealed class Host : IDisposable
             {
                 var snapshot = video;
                 long now = Environment.TickCount64;
-                bool stale = snapshot.Status != VideoProbe.Waiting && snapshot.Status != VideoProbe.Busy &&
-                    now - snapshot.ReceivedAt > 2500;
-                string status = stale ? VideoProbe.Waiting : snapshot.Status;
+                // A reconnect can precede ALVR's disconnect notification. Wait for
+                // teardown instead of rejecting the same Beam or admitting a second peer.
+                bool returning = direct && snapshot.Status == VideoProbe.Busy && IsStreaming(request.RemoteEndPoint.Address);
+                bool stale = now - snapshot.ReceivedAt > 2500 &&
+                    (snapshot.Status == VideoProbe.Busy ? returning : snapshot.Status != VideoProbe.Waiting || direct);
+                string status = stale || returning ? VideoProbe.Waiting : snapshot.Status;
                 await udp.SendAsync(Encoding.ASCII.GetBytes(probe + " " + status),request.RemoteEndPoint,stop)
                     .ConfigureAwait(false);
                 if (stale && now >= nextRefresh)
@@ -104,6 +112,7 @@ public sealed class Host : IDisposable
         finally
         {
             streamingPeer = null;
+            beamLive = false;
             SetVideoStatus(VideoProbe.Waiting,"Waiting for ALVR video settings.");
         }
     }
@@ -159,7 +168,8 @@ public sealed class Host : IDisposable
         if (restarting) return null;
         if (clients.Any(c => c.State != "Disconnected"))
         {
-            SetVideoStatus(VideoProbe.Busy,"Video settings locked during a connection.");
+            bool closing = direct && clients.All(c => c.State is "Disconnected" or "Disconnecting");
+            SetVideoStatus(closing ? VideoProbe.Waiting : VideoProbe.Busy,"Video settings locked during a connection.");
             return null;
         }
         VideoCompatibility plan;
@@ -198,6 +208,10 @@ public sealed class Host : IDisposable
         {
             case "Session":
                 var session = evt.GetProperty("data");
+                if (session.TryGetProperty("session_settings",out var settings) &&
+                    settings.TryGetProperty("video",out var videoSettings) &&
+                    videoSettings.TryGetProperty("adapter_index",out var adapter))
+                    DirectAdapter = adapter.GetInt32();
                 var clients = session.GetProperty("client_connections");
                 var list = clients.EnumerateObject().Select(c => new Client(c.Name,
                     c.Value.GetProperty("current_ip").GetString(), c.Value.GetProperty("trusted").GetBoolean(),
@@ -205,6 +219,8 @@ public sealed class Host : IDisposable
                     c.Value.TryGetProperty("display_name", out var name) ? name.GetString() : null)).ToArray();
                 IPAddress.TryParse(list.FirstOrDefault(c => c.Trusted && c.State == "Streaming")?.Address, out var address);
                 streamingPeer = address;
+                beamLive = address != null && list.Any(c => c.Trusted && c.State == "Streaming" &&
+                    c.Name is "ALVR Beam" or "AVTL Beam Pro");
                 var changes = CheckVideo(session,list);
                 Clients?.Invoke(list);
                 return changes;

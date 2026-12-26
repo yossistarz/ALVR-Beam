@@ -1,12 +1,134 @@
+diff --git a/alvr/client_core/src/c_api.rs b/alvr/client_core/src/c_api.rs
+index b69f7e9..0f202f0 100644
+--- a/alvr/client_core/src/c_api.rs
++++ b/alvr/client_core/src/c_api.rs
+@@ -1013,14 +1013,40 @@ pub extern "C" fn alvr_destroy_decoder() {
+     *DECODER_SOURCE.lock() = None;
+ }
+
++// Takes ownership of the native fence, even when the decoder has been stopped.
++#[cfg(target_os = "android")]
++#[no_mangle]
++pub unsafe extern "C" fn avtl_release_frame(timestamp_ns: u64, fence_fd: i32) -> bool {
++    use std::os::fd::{FromRawFd, OwnedFd};
++
++    if fence_fd < 0 {
++        return false;
++    }
++    let fence = unsafe { OwnedFd::from_raw_fd(fence_fd) };
++    DECODER_SOURCE.lock().as_mut().is_some_and(|source| {
++        source.release_frame(std::time::Duration::from_nanos(timestamp_ns), fence)
++    })
++}
++
+ // Returns true if the timestamp and buffer has been written to
+ #[no_mangle]
+ pub extern "C" fn alvr_get_frame(
+     out_timestamp_ns: *mut u64,
+     out_buffer_ptr: *mut *mut c_void,
++) -> bool {
++    avtl_get_frame_bounded(out_timestamp_ns, out_buffer_ptr, 0)
++}
++
++#[no_mangle]
++pub extern "C" fn avtl_get_frame_bounded(
++    out_timestamp_ns: *mut u64,
++    out_buffer_ptr: *mut *mut c_void,
++    max_age_ns: u64,
+ ) -> bool {
+     if let Some(source) = &mut *DECODER_SOURCE.lock() {
+-        if let Some((timestamp, buffer_ptr)) = source.get_frame() {
++        if let Some((timestamp, buffer_ptr)) =
++            source.get_frame_bounded(std::time::Duration::from_nanos(max_age_ns))
++        {
+             unsafe {
+                 *out_timestamp_ns = timestamp.as_nanos() as u64;
+                 *out_buffer_ptr = buffer_ptr;
+diff --git a/alvr/client_core/src/lib.rs b/alvr/client_core/src/lib.rs
+index 7af1711..5460c9e 100644
+--- a/alvr/client_core/src/lib.rs
++++ b/alvr/client_core/src/lib.rs
+@@ -370,9 +370,10 @@ impl ClientCoreContext {
+         }
+
+         let mut head_pose = *self.connection_context.last_good_head_pose.read();
+-        for (ts, pose) in &*self.connection_context.head_pose_queue.read() {
++        for (ts, pose) in self.connection_context.head_pose_queue.read().iter().rev() {
+             if *ts == timestamp {
+                 head_pose = *pose;
++                *self.connection_context.last_good_head_pose.write() = *pose;
+                 break;
+             }
+         }
 diff --git a/alvr/client_core/src/video_decoder/android.rs b/alvr/client_core/src/video_decoder/android.rs
+index a8e70c2..0143844 100644
 --- a/alvr/client_core/src/video_decoder/android.rs
 +++ b/alvr/client_core/src/video_decoder/android.rs
-@@ -5,3 +5,3 @@
+@@ -3,7 +3,7 @@ use alvr_common::{
+     anyhow::{anyhow, bail, Context, Result},
+     error, info,
      parking_lot::{Condvar, Mutex},
 -    warn, RelaxedAtomic, ToAny,
 +    RelaxedAtomic, ToAny,
  };
-@@ -201,16 +201,12 @@
+ use alvr_session::{CodecType, MediacodecPropType};
+ use ndk::{
+@@ -23,7 +23,7 @@ use std::{
+     ptr,
+     sync::{Arc, Weak},
+     thread::{self, JoinHandle},
+-    time::Duration,
++    time::{Duration, Instant},
+ };
+
+ struct FakeThreadSafe<T>(T);
+@@ -79,6 +79,7 @@ impl VideoDecoderSink {
+
+ struct QueuedImage {
+     timestamp: Duration,
++    received: Instant,
+     image: Image,
+     in_use: bool,
+ }
+@@ -96,8 +97,20 @@ pub struct VideoDecoderSource {
+ unsafe impl Send for VideoDecoderSource {}
+
+ impl VideoDecoderSource {
++    pub fn release_frame(&mut self, timestamp: Duration, fence: std::os::fd::OwnedFd) -> bool {
++        let mut queue = self.image_queue.lock();
++        if queue.front().is_some_and(|frame| frame.in_use && frame.timestamp == timestamp) {
++            let frame = queue.pop_front().unwrap();
++            drop(queue);
++            frame.image.delete_async(fence);
++            true
++        } else {
++            false
++        }
++    }
++
+     // The application MUST finish using the returned buffer before calling this function again
+-    pub fn dequeue_frame(&mut self) -> Option<(Duration, *mut c_void)> {
++    pub fn dequeue_frame(&mut self, max_age: Duration) -> Option<(Duration, *mut c_void)> {
+         let mut image_queue_lock = self.image_queue.lock();
+
+         if let Some(queued_image) = image_queue_lock.front() {
+@@ -107,6 +120,12 @@ impl VideoDecoderSource {
+             }
+         }
+
++        // Never wait to fill the queue. A burst can cover the next display tick,
++        // but an old image must not add a permanent frame of latency.
++        while image_queue_lock.len() > 1 && image_queue_lock[0].received.elapsed() >= max_age {
++            image_queue_lock.pop_front();
++        }
++
+         // use running average to give more weight to recent samples
+         self.buffering_running_average = self.buffering_running_average
+             * self.config.buffering_history_weight
+@@ -199,21 +218,17 @@ fn decoder_lifecycle(
+     image_queue: Arc<Mutex<VecDeque<QueuedImage>>>,
+     image_reader: &mut ImageReader,
+ ) -> Result<()> {
 -    // 2x: keep the target buffering in the middle of the max amount of queuable frames
 -    let available_buffering_frames = (2. * config.max_buffering_frames).ceil() as usize;
 -
@@ -14,7 +136,7 @@ diff --git a/alvr/client_core/src/video_decoder/android.rs b/alvr/client_core/sr
          let image_queue = Arc::clone(&image_queue);
          move |image_reader| {
              let mut image_queue_lock = image_queue.lock();
- 
+
 -            if image_queue_lock.len() > available_buffering_frames {
 -                warn!("Video frame queue overflow!");
 -                image_queue_lock.pop_front();
@@ -22,11 +144,22 @@ diff --git a/alvr/client_core/src/video_decoder/android.rs b/alvr/client_core/sr
 -
              match image_reader.acquire_next_image() {
                  Ok(AcquireResult::Image(image)) => {
-+                    // AVTL: never recycle the image still sampled by Unity. Keep only
-+                    // the latest waiting frame; the consumer releases the in-flight one.
-+                    image_queue_lock.retain(|frame| frame.in_use);
++                    let waiting = usize::from(image_queue_lock.front().is_some_and(|f| f.in_use));
++                    if image_queue_lock.len() >= waiting + 2 {
++                        image_queue_lock.remove(waiting);
++                    }
                      let timestamp = Duration::from_nanos(image.timestamp().unwrap() as u64);
-@@ -226,12 +222,9 @@
+
+                     if let Some(callback) = frame_result_callback.upgrade() {
+@@ -222,19 +237,17 @@ fn decoder_lifecycle(
+
+                     image_queue_lock.push_back(QueuedImage {
+                         timestamp,
++                        received: Instant::now(),
+                         image,
+                         in_use: false,
+                     });
+                 }
                  Ok(e) => {
                      error!("ImageReader error: {e:?}");
 -
@@ -39,15 +172,30 @@ diff --git a/alvr/client_core/src/video_decoder/android.rs b/alvr/client_core/sr
 +                    image_queue_lock.retain(|frame| frame.in_use);
                  }
              }
-diff --git a/alvr/client_core/src/lib.rs b/alvr/client_core/src/lib.rs
---- a/alvr/client_core/src/lib.rs
-+++ b/alvr/client_core/src/lib.rs
-@@ -405,6 +405,7 @@
-         let mut head_pose = *self.connection_context.last_good_head_pose.read();
--        for (ts, pose) in &*self.connection_context.head_pose_queue.read() {
-+        for (ts, pose) in self.connection_context.head_pose_queue.read().iter().rev() {
-             if *ts == timestamp {
-                 head_pose = *pose;
-+                *self.connection_context.last_good_head_pose.write() = *pose;
-                 break;
-             }
+         }
+diff --git a/alvr/client_core/src/video_decoder/mod.rs b/alvr/client_core/src/video_decoder/mod.rs
+index 3a1555c..e4d2253 100644
+--- a/alvr/client_core/src/video_decoder/mod.rs
++++ b/alvr/client_core/src/video_decoder/mod.rs
+@@ -39,11 +39,20 @@ pub struct VideoDecoderSource {
+ }
+
+ impl VideoDecoderSource {
++    #[cfg(target_os = "android")]
++    pub fn release_frame(&mut self, timestamp: Duration, fence: std::os::fd::OwnedFd) -> bool {
++        self.inner.release_frame(timestamp, fence)
++    }
++
+     /// If a frame is available, return the timestamp and the AHardwareBuffer.
+     pub fn get_frame(&mut self) -> Option<(Duration, *mut std::ffi::c_void)> {
++        self.get_frame_bounded(Duration::ZERO)
++    }
++
++    pub fn get_frame_bounded(&mut self, max_age: Duration) -> Option<(Duration, *mut std::ffi::c_void)> {
+         #[cfg(target_os = "android")]
+         {
+-            self.inner.dequeue_frame()
++            self.inner.dequeue_frame(max_age)
+         }
+         #[cfg(not(target_os = "android"))]
+         None

@@ -21,7 +21,10 @@ internal sealed class InputServer(
     private TaskCompletionSource<bool>? decision;
     public event Action<string, bool>? Status;
     public event Action<string>? MouseStats;
+    public event Action<bool?>? Wearing;
+    internal static readonly SslApplicationProtocol PresenceProtocol = new("alvr-beam-input/4");
     internal static readonly SslApplicationProtocol MotionProtocol = new("alvr-beam-input/2");
+    internal static readonly SslApplicationProtocol ZoomProtocol = new("alvr-beam-input/3");
     private volatile Performance? timing;
     private long measuredAt;
     public void SetTiming(Performance sample)
@@ -96,7 +99,7 @@ internal sealed class InputServer(
             using var tls = new SslStream(client.GetStream());
             await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions {
                 ServerCertificate = cert,
-                ApplicationProtocols = [MotionProtocol],
+                ApplicationProtocols = [PresenceProtocol, ZoomProtocol, MotionProtocol],
                 EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
             }, token);
 
@@ -153,7 +156,9 @@ internal sealed class InputServer(
             if (!allowed) return;
             Status?.Invoke($"PC input enabled · {address}", false);
             using var input = new PcInput(deliver, message => MouseStats?.Invoke(message));
-            bool supportsMotion = tls.NegotiatedApplicationProtocol == MotionProtocol;
+            bool supportsPresence = tls.NegotiatedApplicationProtocol == PresenceProtocol;
+            bool supportsZoom = supportsPresence || tls.NegotiatedApplicationProtocol == ZoomProtocol;
+            bool supportsMotion = supportsZoom || tls.NegotiatedApplicationProtocol == MotionProtocol;
             var history = new byte[64 * 8];
             var packet = new byte[8];
             while (streaming(address))
@@ -173,11 +178,15 @@ internal sealed class InputServer(
                     input.Motion(value,history.AsSpan(0,bytes),recent ? timing : null);
                 }
                 else if (supportsMotion && code == -11 && value is 0 or 1) input.StopMotion(value == 1);
+                else if (supportsZoom && code == -12) input.Pinch(value);
+                else if (supportsPresence && code == -13 && value is >= 0 and <= 2)
+                    Wearing?.Invoke(value == 0 ? null : value == 1);
                 else input.Receive(packet);
             }
         }
         finally
         {
+            Wearing?.Invoke(null);
             MouseStats?.Invoke("");
             lock (gate) { active = null; decision = null; }
         }

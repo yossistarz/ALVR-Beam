@@ -156,6 +156,41 @@ public class InputTests
     }
 
     [Fact]
+    public void ZoomEndsOnFocusLossAndDoesNotConsumeHeldCtrl()
+    {
+        var events = new List<InputEvent>();
+        using var pc = new PcInput(events.Add);
+        pc.Receive(Event(113,1));
+        pc.Pinch(12000);
+        pc.Pinch(0);
+        pc.Pinch(0);
+        pc.Receive(Event(21,1));
+        pc.Receive(Event(21,0));
+        pc.Receive(Event(113,0));
+        pc.Pinch(8000);
+        pc.Receive(Event(-1,0));
+        Assert.Equal(new InputEvent[] {
+            new(1,0xa2,1), new(-12,1,12000), new(-12,1,0),
+            new(1,0x25,1), new(1,0x25,0), new(1,0xa2,0),
+            new(-12,0,8000), new(-12,0,0)
+        },events);
+        foreach (int scale in new[] {-1,1,1249,40001,int.MaxValue})
+            Assert.Throws<InvalidDataException>(() => pc.Pinch(scale));
+        Assert.Throws<InvalidDataException>(() => pc.Receive(Event(-12,12000)));
+    }
+
+    [Fact]
+    public void ZoomFallbackAccumulatesSmallChangesWithoutRepeatedWheelTicks()
+    {
+        double anchor = 10000;
+        Assert.Equal(0,TouchpadZoom.WheelDelta(ref anchor,10500));
+        Assert.Equal(120,TouchpadZoom.WheelDelta(ref anchor,11500));
+        Assert.Equal(0,TouchpadZoom.WheelDelta(ref anchor,11500));
+        Assert.Equal(-120,TouchpadZoom.WheelDelta(ref anchor,9800));
+        Assert.Equal(-240,TouchpadZoom.WheelDelta(ref anchor,7900));
+    }
+
+    [Fact]
     public async Task TlsRequiresPairingAndReleasesInputOnConnectionLoss()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -179,7 +214,7 @@ public class InputTests
             server.Decide(approve);
         };
 
-        async Task<int> Exchange(byte mode, byte[] identity, bool press = false, bool history = false)
+        async Task<int> Exchange(byte mode, byte[] identity, bool press = false, bool history = false, bool zoom = false, bool wear = false)
         {
             using var client = new TcpClient();
             await client.ConnectAsync((IPEndPoint)listener.LocalEndpoint, stop);
@@ -188,20 +223,36 @@ public class InputTests
             using var tls = new SslStream(client.GetStream(), false, (_, presented, _, _) =>
                 presented != null && presented.GetRawCertData().SequenceEqual(cert.RawData));
             await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions {
-                TargetHost = "localhost", ApplicationProtocols = history ? [InputServer.MotionProtocol] : null
+                TargetHost = "localhost", ApplicationProtocols = wear ? [InputServer.PresenceProtocol,InputServer.ZoomProtocol] :
+                    zoom ? [InputServer.ZoomProtocol,InputServer.MotionProtocol] :
+                    history ? [InputServer.MotionProtocol] : null
             }, stop);
             byte[] hello = [mode, ..identity];
             await tls.WriteAsync(hello, stop);
             if (mode == 1 && approve) await tls.WriteAsync(new byte[] {1}, stop);
             var ack = new byte[1];
             await tls.ReadExactlyAsync(ack, stop);
+            if (wear && ack[0] == 1)
+            {
+                Assert.Equal(InputServer.PresenceProtocol,tls.NegotiatedApplicationProtocol);
+                await tls.WriteAsync(Event(-13,1),stop);
+                await tls.WriteAsync(Event(-13,2),stop);
+                await tls.WriteAsync(Event(-13,0),stop);
+                await tls.WriteAsync(Event(-13,1),stop);
+            }
             if (history && ack[0] == 1)
             {
-                Assert.Equal(InputServer.MotionProtocol,tls.NegotiatedApplicationProtocol);
+                Assert.Equal(zoom ? InputServer.ZoomProtocol : InputServer.MotionProtocol,tls.NegotiatedApplicationProtocol);
                 byte[] data = [.. Event(-10,0x1010002), .. Event(55,3 << 16), .. Event(63,5 << 16),
                     .. Event(-11,0), .. Event(-2,0xffff)];
                 await tls.WriteAsync(data.AsMemory(0,13),stop);
                 await tls.WriteAsync(data.AsMemory(13),stop);
+            }
+            if (zoom && ack[0] == 1)
+            {
+                await tls.WriteAsync(Event(-12,13000),stop);
+                await tls.WriteAsync(Event(-12,9000),stop);
+                // Disconnect with both contacts still down.
             }
             if (press && ack[0] == 1)
             {
@@ -228,6 +279,16 @@ public class InputTests
             events.Clear();
             Assert.Equal(1, await Exchange(2, secret, history:true));
             Assert.Equal(new[] {new InputEvent(-2,8,0), new InputEvent(-2,0,-1)},events);
+            events.Clear();
+            Assert.Equal(1, await Exchange(2, secret, history:true, zoom:true));
+            Assert.Equal(new InputEvent[] {new(-2,8,0),new(-2,0,-1),new(-12,0,13000),
+                new(-12,0,9000),new(-12,0,0)},events);
+            var presence = new List<bool?>();
+            server.Wearing += presence.Add;
+            events.Clear();
+            Assert.Equal(1, await Exchange(2,secret,wear:true));
+            Assert.Equal(new bool?[] {true,false,null,true,null},presence);
+            Assert.Empty(events);
             server.Forget();
             Assert.Equal(0, await Exchange(2, secret));
         }

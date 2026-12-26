@@ -58,6 +58,30 @@ class Preview(unittest.TestCase):
         self.press(self.page, "Back")
         expect(self.page.locator(".attention")).to_have_count(1)
 
+    def test_glasses_quick_settings_preserve_remote_mode(self):
+        self.page.set_viewport_size({"width": 360, "height": 800})
+        self.page.goto((Path(__file__).resolve().parents[1] / "remote.html").as_uri())
+        remote = self.page.locator("#remote")
+        self.press(remote, "Touchpad")
+        self.press(remote, "Quick settings")
+        sheet = self.page.locator("#sheet")
+        expect(sheet.get_by_text("Neck compensation")).to_have_count(0)
+        self.press(sheet, "3DoF")
+        self.press(sheet, "50%")
+        sheet.get_by_label("Glasses brightness").fill("6")
+        sheet.get_by_label("Electrochromic dimming").fill("1")
+        self.press(sheet, "Done")
+        expect(remote.locator(".title")).to_contain_text("3DoF")
+        expect(remote.locator(".modes .selected")).to_have_text("Touchpad")
+        self.press(remote, "Quick settings")
+        expect(sheet.get_by_role("button", name="50%", exact=True)).to_have_attribute("aria-pressed", "true")
+        expect(sheet.get_by_label("Glasses brightness")).to_have_value("6")
+        expect(sheet.get_by_label("Electrochromic dimming")).to_have_value("1")
+        self.press(sheet, "6DoF")
+        expect(sheet.get_by_text("Neck compensation")).to_have_count(0)
+        self.press(sheet, "Done")
+        expect(remote.locator(".title")).to_contain_text("6DoF")
+
     def test_remote_accessory_free_input_and_pair_retry(self):
         self.page.goto((Path(__file__).resolve().parents[1] / "remote.html").as_uri())
         remote = self.page.locator("#remote")
@@ -76,6 +100,9 @@ class Preview(unittest.TestCase):
         self.page.mouse.move(pad["x"] + 105, pad["y"] + 65)
         self.page.mouse.up()
         self.assertGreater(cursor.bounding_box()["x"], start)
+        self.press(remote, "Ctrl")
+        self.press(remote, "Left click")
+        expect(self.page.locator("output")).to_have_text("Ctrl + Left click")
         self.press(remote, "Right click")
         expect(self.page.locator("output")).to_have_text("Right click")
         self.press(remote, "Settings")
@@ -103,14 +130,46 @@ class Preview(unittest.TestCase):
         field.press("c")
         expect(self.page.locator("output")).to_have_text("Ctrl + C")
         expect(field).to_have_value("שלום 世界")
+        for direction in ("Left", "Up", "Down", "Right"):
+            self.press(remote, "Shift")
+            self.press(remote, direction + " arrow")
+            expect(self.page.locator("output")).to_have_text("Shift + " + direction)
+            expect(field).to_be_focused()
         self.press(remote, "Done")
         expect(remote.locator(".modes .selected")).to_have_text("Touchpad")
+
+    def test_touchpad_swipe_locks_are_independent(self):
+        self.page.goto((Path(__file__).resolve().parents[1] / "remote.html").as_uri())
+        remote = self.page.locator("#remote")
+        self.press(remote, "Touchpad")
+
+        def lock(name):
+            key = remote.get_by_role("button", name=name, exact=True)
+            box = key.bounding_box()
+            x, y = box["x"] + box["width"] / 2, box["y"] + 10
+            self.page.mouse.move(x, y)
+            self.page.mouse.down()
+            self.page.mouse.move(x, y + 48, steps=4)
+            self.page.mouse.up()
+            expect(key.locator("svg")).to_be_visible()
+
+        lock("Ctrl")
+        self.press(remote, "Shift")
+        self.press(remote, "Left click")
+        expect(self.page.locator("output")).to_have_text("Ctrl + Shift + Left click")
+        lock("Alt")
+        self.press(remote, "Ctrl")
+        self.press(remote, "Right click")
+        expect(self.page.locator("output")).to_have_text("Alt + Right click")
+        self.press(remote, "Alt")
+        expect(remote.locator(".locked")).to_have_count(0)
 
     def test_remote_display_preferences_survive_reopening(self):
         self.page.goto((Path(__file__).resolve().parents[1] / "remote.html").as_uri())
         remote = self.page.locator("#remote")
         self.press(remote, "Settings")
-        choices = {"height": "Eye", "warp": "2 m", "overlay": "Show", "targets": "Hide"}
+        choices = {"height": "Eye", "warp": "2 m", "overlay": "Show", "targets": "Hide",
+                   "zoom": "Fine Ctrl + wheel", "gain": "2×"}
         for key, value in choices.items():
             remote.locator(f'[data-do="{key}"]').click()
             self.press(self.page.locator("#sheet"), value)

@@ -1,0 +1,409 @@
+diff --git a/alvr/audio/src/windows.rs b/alvr/audio/src/windows.rs
+index 6bc996f..4ffc5e2 100644
+--- a/alvr/audio/src/windows.rs
++++ b/alvr/audio/src/windows.rs
+@@ -1,5 +1,6 @@
+ use crate::AudioDevice;
+ use alvr_common::anyhow::{bail, Result};
++use cpal::traits::HostTrait;
+ use rodio::DeviceTrait;
+ use windows::{
+     core::{Interface, GUID},
+@@ -13,6 +14,28 @@ use windows::{
+     },
+ };
+
++// CPAL's input_devices/output_devices probe every format on every adapter.
++// During the handshake, check the endpoint names first and only open the cable.
++pub fn direct_cable() -> Result<(AudioDevice, AudioDevice)> {
++    let mut sink = None;
++    let mut source = None;
++    for device in cpal::default_host().devices()? {
++        let Ok(name) = device.name() else { continue };
++        if name.contains("CABLE Input") && device.default_output_config().is_ok() {
++            sink = Some(AudioDevice { inner: device, is_output: true });
++        } else if name.contains("CABLE Output") && device.default_input_config().is_ok() {
++            source = Some(AudioDevice { inner: device, is_output: false });
++        }
++        if sink.is_some() && source.is_some() {
++            break;
++        }
++    }
++    match (sink, source) {
++        (Some(sink), Some(source)) => Ok((sink, source)),
++        _ => bail!("VB-CABLE Input and Output are required"),
++    }
++}
++
+ fn get_windows_device(device: &AudioDevice) -> Result<IMMDevice> {
+     let device_name = device.inner.name()?;
+
+@@ -69,3 +92,81 @@ pub fn set_mute_windows_device(device: &AudioDevice, mute: bool) -> Result<()> {
+
+     Ok(())
+ }
++
++// The helper's stdout is a private 48 kHz stereo PCM pipe.
++pub fn record_process_audio(
++    running: impl Fn() -> bool,
++    mut sender: alvr_sockets::StreamSender<()>,
++    device: &AudioDevice,
++    mute: bool,
++    microphone_enabled: bool,
++) -> Result<()> {
++    use std::{
++        io::Read,
++        os::windows::process::CommandExt,
++        process::{Command, Stdio},
++        sync::mpsc,
++        thread,
++        time::Duration,
++    };
++
++    struct MuteGuard(IAudioEndpointVolume);
++    impl Drop for MuteGuard {
++        fn drop(&mut self) {
++            unsafe { self.0.SetMute(false, &GUID::zeroed()).ok() };
++        }
++    }
++
++    let _guard = if mute {
++        unsafe {
++            let endpoint = get_windows_device(device)?
++                .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)?;
++            if endpoint.GetMute()?.as_bool() {
++                None
++            } else {
++                endpoint.SetMute(true, &GUID::zeroed())?;
++                Some(MuteGuard(endpoint))
++            }
++        }
++    } else {
++        None
++    };
++
++    let mut command = Command::new(std::env::current_exe()?.with_file_name("BeamAudio.exe"));
++    if microphone_enabled {
++        command.arg(std::process::id().to_string());
++    }
++    let mut child = command
++        .creation_flags(0x08000000) // CREATE_NO_WINDOW
++        .stdin(Stdio::null())
++        .stdout(Stdio::piped())
++        .stderr(Stdio::null())
++        .spawn()?;
++    let mut pipe = child.stdout.take().unwrap();
++    let (tx, rx) = mpsc::sync_channel(2);
++    let reader = thread::spawn(move || {
++        // Two complete packets per 512-frame WASAPI block. A 10 ms stereo
++        // packet spans multiple ALVR shards at the default 1400-byte limit.
++        let mut packet = [0_u8; 256 * 2 * 2];
++        while pipe.read_exact(&mut packet).is_ok() && tx.send(packet).is_ok() {}
++    });
++    let result = (|| -> Result<()> {
++        while running() {
++            match rx.recv_timeout(Duration::from_millis(100)) {
++                Ok(packet) => {
++                    let mut buffer = sender.get_buffer(&())?;
++                    buffer.get_range_mut(0, packet.len()).copy_from_slice(&packet);
++                    sender.send(buffer)?;
++                }
++                Err(mpsc::RecvTimeoutError::Timeout) => continue,
++                Err(mpsc::RecvTimeoutError::Disconnected) => bail!("Windows app audio stopped"),
++            }
++        }
++        Ok(())
++    })();
++    drop(rx);
++    child.kill().ok();
++    child.wait().ok();
++    reader.join().ok();
++    result
++}
+diff --git a/alvr/server_core/src/c_api.rs b/alvr/server_core/src/c_api.rs
+index e8cb9ab..419fa39 100644
+--- a/alvr/server_core/src/c_api.rs
++++ b/alvr/server_core/src/c_api.rs
+@@ -262,6 +262,36 @@ pub unsafe extern "C" fn alvr_initialize_environment(
+         log_dir,
+         ..Default::default()
+     });
++    // Direct has its own profile and loopback API, independent of the SteamVR driver.
++    let mut manager = SESSION_MANAGER.write();
++    let mut session = manager.session_mut();
++    let settings = &mut session.session_settings;
++    settings.connection.web_server_port = 18082;
++    settings.connection.client_discovery.content.auto_trust_clients = false;
++    settings.connection.enable_on_connect_script = false;
++    settings.connection.enable_on_disconnect_script = false;
++    let size = &mut settings.video.transcoding_view_resolution.Absolute;
++    if size.width > 1920 {
++        size.width = 1920;
++        size.height.set = false;
++    }
++    if size.height.content > 2160 {
++        size.height.set = false;
++    }
++    settings.video.preferred_codec.variant = alvr_session::CodecTypeDefaultVariant::H264;
++    settings.video.foveated_encoding.enabled = false;
++    settings.video.encoder_config.hdr.enable_hdr = false;
++}
++
++#[no_mangle]
++pub extern "C" fn beam_dimensions() -> u64 {
++    let manager = SESSION_MANAGER.read();
++    let c = &manager.session().openvr_config;
++    let mbps = manager.session().session_settings.video.bitrate.mode.ConstantMbps.clamp(5, 200);
++    (c.eye_resolution_width as u64) |
++        ((c.eye_resolution_height as u64) << 16) |
++        ((c.refresh_rate as u64) << 32) |
++        (mbps << 48)
+ }
+
+ /// Either session_log_path or crash_log_path can be null, in which case log is outputted to
+@@ -351,7 +381,7 @@ pub unsafe extern "C" fn alvr_poll_event(out_event: *mut AlvrEvent, timeout_ns:
+                     *out_event = AlvrEvent::ShutdownPending;
+                 }
+                 ServerCoreEvent::GameRenderLatencyFeedback(_)
+-                | ServerCoreEvent::SetOpenvrProperty { .. } => {} // implementation not needed
++                | ServerCoreEvent::SetOpenvrProperty { .. } => return false,
+             }
+
+             true
+diff --git a/alvr/server_core/src/connection.rs b/alvr/server_core/src/connection.rs
+index 3144dfe..18a64ab 100644
+--- a/alvr/server_core/src/connection.rs
++++ b/alvr/server_core/src/connection.rs
+@@ -580,7 +580,60 @@ fn connection_pipeline(
+
+     dbg_connection!("connection_pipeline: setting up negotiated streaming config");
+
+-    let initial_settings = session_manager_lock.settings().clone();
++    // Negotiate the return path only when the cable exists. An absent driver
++    // must not stop video or speaker playback, or route speech to the speakers.
++    let mut stream_session = session_manager_lock.session().clone();
++    let microphone = &mut stream_session.session_settings.audio.microphone;
++    let cable = if microphone.enabled {
++        microphone.content.devices.variant =
++            alvr_session::MicrophoneDevicesConfigDefaultVariant::VBCable;
++        alvr_audio::direct_cable().ok()
++    } else {
++        None
++    };
++    if microphone.enabled && cable.is_none() {
++        warn!("Microphone off: VB-CABLE Input and Output are required.");
++        microphone.enabled = false;
++    }
++    let mut initial_settings = stream_session.to_settings();
++    // Bind before sending the negotiated settings. Older launchers could leave
++    // the original UDP port open in a child process across a reconnect.
++    let reserved_udp = if !client_ip.is_loopback()
++        && matches!(initial_settings.connection.stream_protocol, SocketProtocol::Udp)
++    {
++        let connection = &mut initial_settings.connection;
++        let bind = |port| {
++            StreamSocketBuilder::listen_for_server(
++                HANDSHAKE_ACTION_TIMEOUT,
++                port,
++                SocketProtocol::Udp,
++                connection.dscp,
++                connection.server_send_buffer_bytes,
++                connection.server_recv_buffer_bytes,
++            )
++        };
++        let builder = bind(connection.stream_port)
++            .or_else(|err| {
++                if err
++                    .downcast_ref::<std::io::Error>()
++                    .is_some_and(|e| e.kind() == std::io::ErrorKind::AddrInUse)
++                {
++                    bind(0)
++                } else {
++                    Err(err)
++                }
++            })
++            .to_con()?;
++        if let StreamSocketBuilder::Udp(socket) = &builder {
++            use alvr_common::ToCon;
++            connection.stream_port = socket.local_addr().to_con()?.port();
++            stream_session.session_settings.connection.stream_port = connection.stream_port;
++        }
++        Some(builder)
++    } else {
++        None
++    };
++    let microphone_enabled = initial_settings.audio.microphone.enabled();
+
+     fn get_view_res(config: FrameSize, default_res: UVec2) -> UVec2 {
+         let res = match config {
+@@ -728,6 +781,8 @@ fn connection_pipeline(
+         initial_settings.video.preferred_codec
+     };
+
++    let capture_apps = cfg!(windows)
++        && FILESYSTEM_LAYOUT.get().unwrap().config_dir.join("capture-all-apps").is_file();
+     #[cfg_attr(target_os = "linux", allow(unused_variables))]
+     let game_audio_sample_rate = if let Switch::Enabled(game_audio_config) =
+         &initial_settings.audio.game_audio
+@@ -736,11 +791,9 @@ fn connection_pipeline(
+         {
+             let game_audio_device =
+                 alvr_audio::AudioDevice::new_output(game_audio_config.device.as_ref()).to_con()?;
+-            if let Switch::Enabled(microphone_config) = &initial_settings.audio.microphone {
+-                let (sink, source) = alvr_audio::AudioDevice::new_virtual_microphone_pair(
+-                    microphone_config.devices.clone(),
+-                )
+-                .to_con()?;
++            if let (Switch::Enabled(microphone_config), Some((sink, source))) =
++                (&initial_settings.audio.microphone, &cable)
++            {
+                 if matches!(
+                     microphone_config.devices,
+                     alvr_session::MicrophoneDevicesConfig::VAC
+@@ -748,8 +801,8 @@ fn connection_pipeline(
+                 ) {
+                     // VoiceMeeter and Custom devices may have arbitrary internal routing.
+                     // Therefore, we cannot detect the loopback issue without knowing the routing.
+-                    if alvr_audio::is_same_device(&game_audio_device, &sink)
+-                        || alvr_audio::is_same_device(&game_audio_device, &source)
++                    if alvr_audio::is_same_device(&game_audio_device, sink)
++                        || alvr_audio::is_same_device(&game_audio_device, source)
+                     {
+                         con_bail!("Game audio and microphone cannot point to the same device!");
+                     }
+@@ -759,7 +812,11 @@ fn connection_pipeline(
+                 // Game audio will loop back to the game microphone if they are set to the same VA-CABLE-X device.
+             }
+
+-            game_audio_device.input_sample_rate().to_con()?
++            if capture_apps {
++                48000
++            } else {
++                game_audio_device.input_sample_rate().to_con()?
++            }
+         }
+         #[cfg(target_os = "linux")]
+         44100
+@@ -771,7 +828,7 @@ fn connection_pipeline(
+
+     dbg_connection!("connection_pipeline: send streaming config");
+     let stream_config_packet = alvr_packets::encode_stream_config(
+-        session_manager_lock.session(),
++        &stream_session,
+         &NegotiatedStreamingConfig {
+             view_resolution: stream_view_resolution,
+             refresh_rate_hint: fps,
+@@ -806,10 +863,6 @@ fn connection_pipeline(
+
+     if session_manager_lock.session().openvr_config != new_openvr_config {
+         session_manager_lock.session_mut().openvr_config = new_openvr_config;
+-
+-        control_sender.send(&ServerControlPacket::Restarting).ok();
+-
+-        crate::notify_restart_driver();
+     }
+
+     dbg_connection!("connection_pipeline: Send StartStream packet");
+@@ -843,16 +896,25 @@ fn connection_pipeline(
+     };
+
+     dbg_connection!("connection_pipeline: StreamSocket connect_to_client");
+-    let mut stream_socket = StreamSocketBuilder::connect_to_client(
+-        HANDSHAKE_ACTION_TIMEOUT,
+-        client_ip,
+-        initial_settings.connection.stream_port,
+-        stream_protocol,
+-        initial_settings.connection.dscp,
+-        initial_settings.connection.server_send_buffer_bytes,
+-        initial_settings.connection.server_recv_buffer_bytes,
+-        initial_settings.connection.packet_size as _,
+-    )?;
++    let mut stream_socket = if let Some(builder) = reserved_udp {
++        builder.accept_from_server(
++            client_ip,
++            initial_settings.connection.stream_port,
++            initial_settings.connection.packet_size as _,
++            HANDSHAKE_ACTION_TIMEOUT,
++        )?
++    } else {
++        StreamSocketBuilder::connect_to_client(
++            HANDSHAKE_ACTION_TIMEOUT,
++            client_ip,
++            initial_settings.connection.stream_port,
++            stream_protocol,
++            initial_settings.connection.dscp,
++            initial_settings.connection.server_send_buffer_bytes,
++            initial_settings.connection.server_recv_buffer_bytes,
++            initial_settings.connection.packet_size as _,
++        )?
++    };
+
+     let mut video_sender = stream_socket.request_stream(VIDEO);
+     let game_audio_sender: alvr_sockets::StreamSender<()> = stream_socket.request_stream(AUDIO);
+@@ -940,6 +1002,21 @@ fn connection_pipeline(
+                         continue;
+                     };
+
++                    #[cfg(windows)]
++                    if capture_apps {
++                        if let Err(e) = alvr_audio::record_process_audio(
++                            || is_streaming(&client_hostname),
++                            game_audio_sender.clone(),
++                            &device,
++                            config.mute_when_streaming,
++                            microphone_enabled,
++                        ) {
++                            error!("Direct app audio unavailable: {e:?}");
++                            thread::sleep(RETRY_CONNECT_MIN_INTERVAL);
++                        }
++                        continue;
++                    }
++
+                     if let Err(e) = alvr_audio::record_audio_blocking(
+                         Arc::new({
+                             let client_hostname = client_hostname.clone();
+@@ -976,12 +1053,9 @@ fn connection_pipeline(
+     };
+
+     let microphone_thread =
+-        if let Switch::Enabled(config) = initial_settings.audio.microphone.clone() {
+-            #[cfg(not(target_os = "linux"))]
+-            #[allow(unused_variables)]
+-            let (sink, source) =
+-                alvr_audio::AudioDevice::new_virtual_microphone_pair(config.devices).to_con()?;
+-
++        if let (Switch::Enabled(config), Some((sink, source))) =
++            (initial_settings.audio.microphone.clone(), cable)
++        {
+             #[cfg(windows)]
+             if let Ok(id) = alvr_audio::get_windows_device_id(&source) {
+                 ctx.events_sender
+diff --git a/alvr/server_core/src/web_server.rs b/alvr/server_core/src/web_server.rs
+index 80434bb..af63774 100644
+--- a/alvr/server_core/src/web_server.rs
++++ b/alvr/server_core/src/web_server.rs
+@@ -394,7 +394,7 @@ pub async fn web_server(connection_context: Arc<ConnectionContext>) -> Result<()
+     });
+
+     Ok(hyper::Server::bind(&SocketAddr::new(
+-        "0.0.0.0".parse().unwrap(),
++        "127.0.0.1".parse().unwrap(),
+         web_server_port,
+     ))
+     .serve(service)
+diff --git a/alvr/sockets/src/backend/udp.rs b/alvr/sockets/src/backend/udp.rs
+index 04ad174..af0a4a0 100644
+--- a/alvr/sockets/src/backend/udp.rs
++++ b/alvr/sockets/src/backend/udp.rs
+@@ -38,7 +38,10 @@ pub fn connect(
+     socket.connect((peer_ip, port))?;
+     socket.set_read_timeout(Some(timeout))?;
+
+-    Ok((socket.try_clone()?, socket.try_clone()?.into()))
++    // socket2 clones with WSA_FLAG_NO_HANDLE_INHERIT on Windows. A launched
++    // producer must not keep either end of this session's stream socket open.
++    let borrowed = socket2::SockRef::from(socket);
++    Ok((borrowed.try_clone()?.into(), borrowed.try_clone()?))
+ }
+
+ impl SocketWriter for UdpSocket {
