@@ -187,11 +187,11 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     }
 
     public static void glasses(int dof, boolean supportsSix, boolean switching, int neckStrength, int brightness, int brightnessCount,
-                               int tint, int tintCount, boolean applying, String hint, String message) {
+                               int tint, int tintCount, boolean applying, String hint, String message, boolean paced) {
         PcControls view = current;
         if (view != null) view.activity.runOnUiThread(() -> {
             if (current == view && !view.background)
-                view.panel.glasses(dof,supportsSix,switching,neckStrength,brightness,brightnessCount,tint,tintCount,applying,hint,message);
+                view.panel.glasses(dof,supportsSix,switching,neckStrength,brightness,brightnessCount,tint,tintCount,applying,hint,message,paced);
         });
     }
 

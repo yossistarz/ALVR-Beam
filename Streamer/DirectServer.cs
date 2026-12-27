@@ -1,10 +1,54 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using Microsoft.Win32.SafeHandles;
 
 namespace Avtl;
+
+[SupportedOSPlatform("windows")]
+internal sealed class DirectPacer(int hz) : IDisposable
+{
+    [DllImport("kernel32.dll",ExactSpelling=true)]
+    private static extern SafeWaitHandle CreateWaitableTimerExW(nint security,nint name,uint flags,uint access);
+    [DllImport("kernel32.dll",ExactSpelling=true)]
+    private static extern bool SetWaitableTimer(SafeWaitHandle timer,ref long due,int period,nint callback,nint state,bool resume);
+    [DllImport("kernel32.dll",ExactSpelling=true)]
+    private static extern uint WaitForSingleObject(SafeWaitHandle timer,uint timeout);
+
+    // A private high-resolution timer avoids changing the system timer period.
+    private readonly SafeWaitHandle timer = CreateWaitableTimerExW(0,0,2,0x100002);
+    private readonly long interval = Stopwatch.Frequency / hz;
+    private long previous;
+
+    internal static long Delay(long interval,long elapsed) =>
+        Math.Clamp(interval - elapsed,0,Math.Min(interval / 2,Stopwatch.Frequency * 6 / 1000));
+
+    internal void Pace(bool enabled)
+    {
+        if (!enabled || timer.IsInvalid)
+        {
+            previous = 0;
+            return;
+        }
+        long now = Stopwatch.GetTimestamp();
+        long delay = previous == 0 ? 0 : Delay(interval,now - previous);
+        // Leave half a millisecond for Windows to dispatch the wake-up;
+        // a sub-millisecond timer request can otherwise add jitter of its own.
+        long wait = delay - Stopwatch.Frequency / 2000;
+        if (wait > 0)
+        {
+            long due = -(wait * TimeSpan.TicksPerSecond / Stopwatch.Frequency);
+            if (SetWaitableTimer(timer,ref due,0,0,0,false)) WaitForSingleObject(timer,6);
+        }
+        // Anchor to the actual release, not an accumulating schedule after a stall.
+        previous = Stopwatch.GetTimestamp();
+    }
+
+    public void Dispose() => timer.Dispose();
+}
 
 internal sealed class DirectFrameClock
 {
@@ -25,7 +69,7 @@ internal sealed class DirectFrameClock
 
 [SupportedOSPlatform("windows")]
 internal sealed class DirectServer(BeamExchange exchange, string ffmpeg, string encoder, Action<string> notice,
-    Func<int,int,byte[]> waitingImage,Func<int> adapterChoice)
+    Func<int,int,byte[]> waitingImage,Func<int> adapterChoice,Func<bool> pacingEnabled,string encoderFile)
 {
     private const string Lib = "beam_server_core";
     [StructLayout(LayoutKind.Sequential)]
@@ -51,6 +95,10 @@ internal sealed class DirectServer(BeamExchange exchange, string ffmpeg, string 
     [DllImport(Lib)] private static extern ulong alvr_get_buttons(nint entries);
     [DllImport(Lib)] private static extern void alvr_set_video_config_nals(byte codec,byte[] data,int length);
     [DllImport(Lib)] private static extern void alvr_send_video_nal(long stamp,byte[] data,int length,[MarshalAs(UnmanagedType.I1)] bool idr);
+    [DllImport(Lib)] private static extern void beam_store_depth_v2(long stamp,byte[] data,nuint size,ushort eyeWidth,ushort rows);
+    [DllImport(Lib)] private static extern int beam_depth_percent();
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    private static extern bool beam_depth_enabled();
     [DllImport(Lib)] private static extern void alvr_report_present(long stamp,long offset);
     [DllImport(Lib)] private static extern void alvr_report_composed(long stamp,long offset);
     private readonly float[] data = new float[416], sample = new float[26*7];
@@ -181,6 +229,7 @@ internal sealed class DirectServer(BeamExchange exchange, string ffmpeg, string 
                 mask |= 1 << i;
             }
         }
+        exchange.RequestDepth(beam_depth_enabled());
         exchange.Pose(stamp,width,height,hz,mask,data);
         Interlocked.Exchange(ref latest,stamp);
     }
@@ -197,43 +246,77 @@ internal sealed class DirectServer(BeamExchange exchange, string ffmpeg, string 
         hand[4]+=delta.X; hand[5]+=delta.Y; hand[6]+=delta.Z;
     }
 
+    internal static int DepthDimension(int pixels,int percent) => (pixels*Math.Clamp(percent,5,100)+99)/100;
+
+    internal static void SampleDepth(byte[] rgba,int width,int height,byte[] grid,int cols,int rows)
+    {
+        // Same nearest-surface reduction as the GPU, with the flip applied by
+        // FFmpeg and NVENC to bottom-up CPU colour frames.
+        for (int y=0;y<rows;y++)
+        {
+            int row0 = (height - 1 - (4*y+1)*height/(4*rows))*width*4;
+            int row1 = (height - 1 - (4*y+3)*height/(4*rows))*width*4;
+            for (int x=0;x<cols;x++)
+            {
+                int a = ((4*x+1)*width/(4*cols))*4+3;
+                int b = ((4*x+3)*width/(4*cols))*4+3;
+                grid[y*cols+x] = Math.Max(Math.Max(rgba[row0+a],rgba[row0+b]),
+                    Math.Max(rgba[row1+a],rgba[row1+b]));
+            }
+        }
+    }
+
     private void Encode(CancellationToken token)
     {
         byte[] image = new byte[width*height*8], idle = waitingImage(width,height);
         long last = 0;
         var clock = new DirectFrameClock();
         bool waiting = true;
+        byte[] depth = [];
+        int depthWidth = 0, depthHeight = 0;
+        void Store(long stamp) => beam_store_depth_v2(stamp,depth,(nuint)depth.Length,(ushort)depthWidth,(ushort)depthHeight);
+        DirectNvenc? depthReader = null;
         notice("Direct connected. Waiting for a stereo application.");
         void Send(long stamp,byte[] bytes,bool idr,byte[]? config)
         {
             if (token.IsCancellationRequested) return;
+            if (depthReader != null && depthReader.ReadDepth(depth))
+                Store(stamp);
             if (config != null) alvr_set_video_config_nals(0,config,config.Length);
             alvr_send_video_nal(stamp,bytes,bytes.Length,idr);
         }
         DirectNvenc? opened = null;
         DirectGpu? adapter = null;
         int choice = adapterChoice();
-        if (encoder == "auto" || choice != 0)
+        var settings = DirectEncoderSettings.Load(encoderFile);
+        // Explicit DXGI selections take precedence over unpinned FFmpeg backends.
+        string backend = choice != 0 ? "auto" : encoder == "auto" ? settings.Backend : encoder;
+        if (backend is "auto" or "native")
         {
             try
             {
                 adapter = DirectGpu.Select(DirectGpu.Available(),choice,card => {
-                    if (card.Codec != "NVENC") return DirectEncoder.Probe(ffmpeg,card,width*2,height,hz,mbps);
-                    opened = DirectNvenc.TryOpen(width*2,height,hz,mbps,card.Index);
+                    if (card.Codec != "NVENC")
+                        return backend != "native" && DirectEncoder.Probe(ffmpeg,card,width*2,height,hz,mbps);
+                    opened = DirectNvenc.TryOpen(width*2,height,hz,mbps,card.Index,settings.Preset,settings.SpatialAQ);
                     return opened != null;
                 });
+                if (backend == "native" && opened == null)
+                    throw new IOException("Native NVENC unavailable. Choose Auto or lower the encoder preset and reconnect.");
             }
             catch (IOException ex) { notice(ex.Message); return; }
         }
         using var native = opened;
-        string codec = adapter?.Codec ?? (encoder == "auto" ? "h264_mf" : encoder);
-        using var process = native == null ? new DirectEncoder(ffmpeg,width*2,height,hz,codec,Send,mbps,adapter?.Index ?? -1) : null;
+        using var pacer = new DirectPacer(hz);
+        string codec = adapter?.Codec ?? (backend == "auto" ? "h264_mf" : backend);
+        using var process = native == null ? new DirectEncoder.FixedRate(ffmpeg,width*2,height,hz,codec,Send,adapter?.Index ?? -1) : null;
         exchange.Share(native?.Share() ?? 0);
         bool wasWaiting = true, wasGpu = false;
         int target = mbps*1_000_000, encoderFps = hz;
         bool rateFailed = false;
-        void Report() => notice($"Direct stereo · {width*2}×{height} · {hz} Hz · {codec}{(wasGpu ? " GPU" : "")} " +
-            $"{adapter?.Name} · {target/1e6:0.#} Mbps target" + (rateFailed ? " (rate change rejected)" : ""));
+        string quality = native == null ? "" : $" P{settings.Preset} AQ {settings.SpatialAQ}";
+        void Report() => notice($"Direct stereo · {width*2}×{height} · {hz} Hz · {codec}{quality}{(wasGpu ? " GPU" : "")} " +
+            $"{adapter?.Name} · {target/1e6:0.#} Mbps colour" + (rateFailed ? " (rate change rejected)" : ""));
         long consumed = 0;
         while (!token.IsCancellationRequested)
         {
@@ -257,6 +340,29 @@ internal sealed class DirectServer(BeamExchange exchange, string ffmpeg, string 
             if (stamp <= last) { exchange.WaitForFrame(wasGpu); continue; }
             last = stamp;
             alvr_report_present(stamp,0);
+            // NVENC emits one complete frame synchronously; the GPU readback can
+            // run during encoding. FFmpeg can emit later, so cache by stamp now.
+            depthReader = null;
+            if (!waiting && exchange.HasDepth(stamp))
+            {
+                int percent = beam_depth_percent();
+                depthWidth = DepthDimension(width,percent);
+                depthHeight = DepthDimension(height,percent);
+                if (depth.Length != 2*depthWidth*depthHeight)
+                    depth = new byte[2*depthWidth*depthHeight];
+                if (gpu)
+                {
+                    if (native!.CaptureDepth(depthWidth,depthHeight)) depthReader = native;
+                }
+                else
+                {
+                    SampleDepth(image,width*2,height,depth,2*depthWidth,depthHeight);
+                    Store(stamp);
+                }
+            }
+            // Receive has released the shared texture. Never hold Unity's GPU mutex while pacing.
+            pacer.Pace(!waiting && pacingEnabled());
+            if (token.IsCancellationRequested) break;
             alvr_report_composed(stamp,0);
             bool report = !waiting && (wasWaiting || gpu != wasGpu);
             var pixels = waiting ? idle : image;
@@ -265,7 +371,7 @@ internal sealed class DirectServer(BeamExchange exchange, string ffmpeg, string 
                 if (!waiting && alvr_get_dynamic_encoder_params(out var update) &&
                     float.IsFinite(update.bitrate) && float.IsFinite(update.framerate))
                 {
-                    int requested = (int)Math.Clamp(update.bitrate,5_000_000f,200_000_000f);
+                    int requested = (int)Math.Clamp(MathF.Round(update.bitrate),1_000_000f,200_000_000f);
                     int fps = (int)Math.Clamp(MathF.Round(update.framerate),1,hz);
                     if (requested != target || fps != encoderFps)
                     {
@@ -277,7 +383,10 @@ internal sealed class DirectServer(BeamExchange exchange, string ffmpeg, string 
                 bool idr = Interlocked.Exchange(ref requestIdr,0) != 0 || waiting != wasWaiting;
                 native.Submit(stamp,gpu ? null : pixels,idr,Send);
             }
-            else process!.Submit(stamp,pixels,token);
+            else
+            {
+                process!.Submit(stamp,pixels,token,target);
+            }
             exchange.Fallback.Frame(waiting,Environment.TickCount64);
             wasWaiting = waiting;
             wasGpu = gpu;

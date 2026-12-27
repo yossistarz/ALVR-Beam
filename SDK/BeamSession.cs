@@ -45,6 +45,9 @@ namespace AlvrBeam
         RenderTexture upload;
         bool gpuUnavailable;
         long retryAt, generation, lastRequested;
+        int depthSlot;
+        public bool DepthSupported => view != IntPtr.Zero && generation != 0 &&
+            Marshal.ReadInt64(view,2096) == generation;
         bool disposed;
         int pending;
         readonly float[] data = new float[416];
@@ -195,13 +198,20 @@ namespace AlvrBeam
             gpuUnavailable = false;
         }
 
-        public void Submit(RenderTexture stereo, long timestampNs)
+        public void Submit(RenderTexture stereo, long timestampNs, bool inverseDepthAlpha = false)
         {
             if (disposed || !Direct || !Streaming || width == 0 || stereo == null ||
                 stereo.width != width*2 || stereo.height != height || timestampNs <= lastRequested ||
                 pending >= 2) return;
             long session = generation;
             lastRequested = timestampNs;
+            // The encoder only interprets alpha on explicitly tagged frames.
+            // Allow for deferred render-thread publication and asynchronous readback.
+            if (inverseDepthAlpha && DepthSupported)
+            {
+                Marshal.WriteInt64(view,2104 + (depthSlot++ & 15)*8,timestampNs);
+                Thread.MemoryBarrier();
+            }
             if (SubmitGpu(stereo,timestampNs) || !SystemInfo.supportsAsyncGPUReadback) return;
             pending++;
             AsyncGPUReadback.Request(stereo,0,TextureFormat.RGBA32,request => {

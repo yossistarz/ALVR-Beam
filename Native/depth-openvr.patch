@@ -1,0 +1,98 @@
+diff --git a/alvr/server_openvr/cpp/platform/win32/OvrDirectModeComponent.cpp b/alvr/server_openvr/cpp/platform/win32/OvrDirectModeComponent.cpp
+index d1a1878..dcde8a6 100644
+--- a/alvr/server_openvr/cpp/platform/win32/OvrDirectModeComponent.cpp
++++ b/alvr/server_openvr/cpp/platform/win32/OvrDirectModeComponent.cpp
+@@ -1,4 +1,9 @@
+ #include "OvrDirectModeComponent.h"
++#include "ALVR-common/packet_types.h"
++
++extern "C" void beam_store_depth_v2(uint64_t stamp, const uint8_t* bytes, size_t size, uint16_t width, uint16_t height);
++extern "C" uint32_t beam_depth_percent();
++extern "C" bool beam_depth_enabled();
+
+ OvrDirectModeComponent::OvrDirectModeComponent(
+     std::shared_ptr<CD3DRender> pD3DRender, std::shared_ptr<PoseHistory> poseHistory
+@@ -32,8 +37,9 @@ void OvrDirectModeComponent::CreateSwapTextureSet(
+     D3D11_TEXTURE2D_DESC SharedTextureDesc = {};
+     DXGI_FORMAT format = (DXGI_FORMAT)pSwapTextureSetDesc->nFormat;
+     SharedTextureDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+-    if (format == DXGI_FORMAT_R32G8X24_TYPELESS || format == DXGI_FORMAT_R32_TYPELESS) {
+-        SharedTextureDesc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
++    if (format == DXGI_FORMAT_R32G8X24_TYPELESS || format == DXGI_FORMAT_R32_TYPELESS
++        || format == DXGI_FORMAT_R24G8_TYPELESS || format == DXGI_FORMAT_R16_TYPELESS) {
++        SharedTextureDesc.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+     }
+     SharedTextureDesc.ArraySize = 1;
+     SharedTextureDesc.MipLevels = 1;
+@@ -328,6 +334,30 @@ void OvrDirectModeComponent::CopyTexture(uint32_t layerCount) {
+         std::string debugText;
+
+         uint64_t submitFrameIndex = m_targetTimestampNs;
++        // A single layer has the same pose and UV bounds as the encoded eyes.
++        // With overlays the first layer's depth is not the composited depth.
++        bool captured = false;
++        unsigned depthWidth = 0, depthHeight = 0;
++        if (beam_depth_enabled() && submitFrameIndex && layerCount == 1 && pTexture[0][0] && pTexture[0][1]
++            && Settings::Instance().m_codec == ALVR_CODEC_H264
++            && !Settings::Instance().m_enableFoveatedEncoding) {
++            BeamDepthCapture::Eye eyes[2]{};
++            for (unsigned i = 0; i < 2; ++i) {
++                const auto& eye = m_submitLayers[0][i];
++                auto it = m_handleMap.find((HANDLE)eye.hDepthTexture);
++                if (!eye.hDepthTexture || it == m_handleMap.end()) break;
++                auto& b = eye.bounds;
++                auto& m = eye.mProjection.m;
++                if (m[3][3] != 0 || m[2][0] != 0 || m[2][1] != 0) break;
++                eyes[i] = {it->second.first->textures[it->second.second].Get(),
++                           {b.uMin,b.vMin,b.uMax,b.vMax}, {m[2][2],m[2][3],m[3][2],0}};
++            }
++            auto percent = beam_depth_percent();
++            depthWidth = (Settings::Instance().m_renderWidth / 2 * percent + 99) / 100;
++            depthHeight = (Settings::Instance().m_renderHeight * percent + 99) / 100;
++            captured = m_depth.capture(m_pD3DRender->GetDevice(),m_pD3DRender->GetContext(),eyes,
++                                       depthWidth,depthHeight);
++        }
+
+         // Copy entire texture to staging so we can read the pixels to send to remote device.
+         m_pEncoder->CopyToStaging(
+@@ -343,5 +373,12 @@ void OvrDirectModeComponent::CopyTexture(uint32_t layerCount) {
+         );
+
+         m_pD3DRender->GetContext()->Flush();
++        if (captured) m_depthGrid.resize(2*depthWidth*depthHeight);
++        if (captured && m_depth.read(m_pD3DRender->GetContext(),m_depthGrid.data(),
++                                    static_cast<unsigned>(m_depthGrid.size()),0))
++            beam_store_depth_v2(submitFrameIndex,m_depthGrid.data(),m_depthGrid.size(),
++                                static_cast<uint16_t>(depthWidth),static_cast<uint16_t>(depthHeight));
++        else if (beam_depth_enabled())
++            beam_store_depth_v2(submitFrameIndex,nullptr,0,0,0);
+     }
+ }
+diff --git a/alvr/server_openvr/cpp/platform/win32/OvrDirectModeComponent.h b/alvr/server_openvr/cpp/platform/win32/OvrDirectModeComponent.h
+index adef897..cf6377b 100644
+--- a/alvr/server_openvr/cpp/platform/win32/OvrDirectModeComponent.h
++++ b/alvr/server_openvr/cpp/platform/win32/OvrDirectModeComponent.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "CEncoder.h"
++#include "DepthCapture.h"
+ #include "alvr_server/PoseHistory.h"
+ #include "alvr_server/Utils.h"
+ #include "alvr_server/openvr_driver_wrap.h"
+@@ -7,6 +8,7 @@
+ #include "alvr_server/Settings.h"
+
+ #include <mutex>
++#include <vector>
+
+ class OvrDirectModeComponent : public vr::IVRDriverDirectModeComponent {
+ public:
+@@ -51,6 +53,8 @@ public:
+     void CopyTexture(uint32_t layerCount);
+
+ private:
++    BeamDepthCapture m_depth;
++    std::vector<uint8_t> m_depthGrid;
+     std::shared_ptr<CD3DRender> m_pD3DRender;
+     std::shared_ptr<CEncoder> m_pEncoder;
+     std::shared_ptr<PoseHistory> m_poseHistory;

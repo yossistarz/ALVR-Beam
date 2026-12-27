@@ -51,6 +51,14 @@ fn settings(name: &str) -> SettingControl {
             if entry.name == "bitrate" {
                 if let SchemaNode::Section { entries, .. } = &mut entry.content {
                     entries.retain(|e| e.name != "image_corruption_fix");
+                    // Show the constant image target next to depth, not twice.
+                    for entry in entries.iter_mut().filter(|e| e.name == "mode") {
+                        if let SchemaNode::Choice { variants, .. } = &mut entry.content {
+                            for choice in variants.iter_mut().filter(|v| v.name == "ConstantMbps") {
+                                choice.content = None;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -72,6 +80,75 @@ fn microphone_setup(ui: &mut egui::Ui) {
     ui.label("Install the Windows driver and restart the PC. Keep your normal speakers as the default output.");
 }
 
+#[derive(Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+struct EncoderSettings {
+    #[serde(rename = "Backend")]
+    backend: String,
+    #[serde(rename = "Preset")]
+    preset: u8,
+    #[serde(rename = "SpatialAQ")]
+    aq: u8,
+}
+
+impl Default for EncoderSettings {
+    fn default() -> Self {
+        Self { backend: "auto".into(), preset: 1, aq: 0 }
+    }
+}
+
+const ENCODERS: [(&str, &str); 5] = [
+    ("auto", "Auto"),
+    ("native", "Native NVIDIA NVENC"),
+    ("h264_nvenc", "FFmpeg NVIDIA NVENC"),
+    ("h264_mf", "FFmpeg Media Foundation"),
+    ("libx264", "FFmpeg x264 (CPU)"),
+];
+
+impl EncoderSettings {
+    fn load(path: &std::path::Path) -> Self {
+        std::fs::read(path).ok()
+            .and_then(|data| serde_json::from_slice::<Self>(&data).ok())
+            .filter(|s| ENCODERS.iter().any(|(key, _)| *key == s.backend)
+                && (1..=7).contains(&s.preset) && s.aq <= 15)
+            .unwrap_or_default()
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, pinned: bool, forced: bool) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("H.264 encoder");
+            ui.add_enabled_ui(!pinned && !forced, |ui| {
+                let name = ENCODERS.iter().find(|(key, _)| *key == self.backend).unwrap().1;
+                egui::ComboBox::from_id_salt("direct_backend").selected_text(name).show_ui(ui, |ui| {
+                    for (key, label) in ENCODERS {
+                        ui.selectable_value(&mut self.backend, key.to_owned(), label);
+                    }
+                });
+            });
+            ui.label(if pinned {
+                "Selected GPU takes priority. Choose Auto GPU to switch encoders."
+            } else if forced {
+                "Overridden by ALVR_BEAM_ENCODER."
+            } else {
+                "Reconnect to apply. FFmpeg uses CPU readback."
+            });
+        });
+        if pinned || (!forced && matches!(self.backend.as_str(), "auto" | "native")) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Native NVENC only");
+                egui::ComboBox::from_id_salt("nvenc_preset").selected_text(format!("P{}", self.preset))
+                    .show_ui(ui, |ui| {
+                        for p in 1..=7 {
+                            ui.selectable_value(&mut self.preset, p, format!("P{p}"));
+                        }
+                    });
+                ui.label("P1 fastest / P7 highest quality");
+                ui.add(egui::Slider::new(&mut self.aq, 0..=15).text("Spatial AQ (0 = off)"))
+                    .on_hover_text("Redistribute bits within each frame. Try 8 for colour artifacts on black. Check latency after reconnecting.");
+            });
+        }
+    }
+}
+
 struct Dashboard {
     events: mpsc::Receiver<Option<EventType>>,
     requests: mpsc::Sender<ServerRequest>,
@@ -86,6 +163,15 @@ struct Dashboard {
     has_stats: bool,
     capture_file: Option<std::path::PathBuf>,
     capture_error: bool,
+    depth_drag: Option<u32>,
+    image_drag: Option<u32>,
+    depth_rate_drag: Option<f32>,
+    summary: Option<(std::time::Instant, alvr_events::StatisticsSummary)>,
+    encoder_file: std::path::PathBuf,
+    encoder: EncoderSettings,
+    saved_encoder: EncoderSettings,
+    forced_encoder: bool,
+    encoder_error: bool,
 }
 
 impl Dashboard {
@@ -163,7 +249,16 @@ impl Dashboard {
                 }
             }
         });
+        let encoder_file = std::env::var_os("LOCALAPPDATA")
+            .map(|base| std::path::PathBuf::from(base).join("AVTL").join("Direct").join("encoder.json"))
+            .unwrap_or_default();
+        let encoder = EncoderSettings::load(&encoder_file);
         Self {
+            encoder_file,
+            forced_encoder: std::env::var("ALVR_BEAM_ENCODER").is_ok_and(|v| v != "auto"),
+            saved_encoder: encoder.clone(),
+            encoder,
+            encoder_error: false,
             events,
             requests,
             values: Value::Null,
@@ -188,6 +283,10 @@ impl Dashboard {
                     .join("capture-all-apps")
             }),
             capture_error: false,
+            depth_drag: None,
+            image_drag: None,
+            depth_rate_drag: None,
+            summary: None,
         }
     }
 }
@@ -200,6 +299,10 @@ impl eframe::App for Dashboard {
                     self.values = Value::Null;
                     self.rate = 0;
                     self.has_stats = false;
+                    self.depth_drag = None;
+                    self.image_drag = None;
+                    self.depth_rate_drag = None;
+                    self.summary = None;
                 }
                 Some(EventType::Session(s)) => {
                     self.values = json!(s.session_settings);
@@ -217,6 +320,7 @@ impl eframe::App for Dashboard {
                         0
                     };
                     if rate != self.rate {
+                        self.summary = None;
                         self.stats = statistics::StatisticsTab::new();
                         self.has_stats = false;
                         self.rate = rate;
@@ -224,6 +328,7 @@ impl eframe::App for Dashboard {
                 }
                 Some(EventType::GraphStatistics(g)) => self.stats.update_graph_statistics(g),
                 Some(EventType::StatisticsSummary(s)) => {
+                    self.summary = Some((std::time::Instant::now(), s.clone()));
                     self.stats.update_statistics(s);
                     self.has_stats = true;
                 }
@@ -247,6 +352,26 @@ impl eframe::App for Dashboard {
             }
             if self.rate > 0 {
                 ui.label(format!("Streaming at {} x {} per eye, {} Hz  /  Reconnect for resolution, refresh or audio changes.", self.size.0, self.size.1, self.rate));
+                if self.tab != 1 {
+                    let recent = self.summary.as_ref().filter(|(t, _)| t.elapsed() < Duration::from_secs(2));
+                    if let Some((_, s)) = recent {
+                        if let Some([image, depth]) = s.beam_video_mbps {
+                            let [w, h] = s.beam_depth_size;
+                            let grid = if w > 0 { format!("{w} × {h} per eye") } else { "no map".into() };
+                            ui.strong(format!("Sent   Image {image:.2} Mbps   ·   Depth {depth:.2} Mbps ({grid})   ·   Total {:.2} Mbps", image + depth))
+                                .on_hover_text("Video payload sent by the PC. Excludes audio, transport headers and retransmissions.");
+                        } else {
+                            ui.label("Update the Direct server to see separate image and depth rates.");
+                        }
+                        if let Some([upload, clear, project, draw, total]) = s.beam_gpu_us {
+                            let ms = |us| if us == 0 { "n/a".to_string() } else { format!("{:.2}", us as f32 / 1000.) };
+                            ui.label(format!("Beam GPU (ms)   Upload {}   ·   Clear {}   ·   Project {}   ·   Draw {}   ·   App {}",
+                                ms(upload), ms(clear), ms(project), ms(draw), ms(total)));
+                        }
+                    } else {
+                        ui.label("Waiting for current video measurements...");
+                    }
+                }
             } else {
                 ui.label("Changes apply on the next Beam connection.");
             }
@@ -277,7 +402,85 @@ impl eframe::App for Dashboard {
                         path: parse_path("session_settings.video.adapter_index"), value: json!(next),
                     }])).ok();
                 }
-                ui.label("H.264  /  Native NVENC: Constant or Adaptive (auto), 5-200 Mbps. FFmpeg uses the constant value on reconnect.");
+                self.encoder.ui(ui, selected != 0, self.forced_encoder);
+                if self.encoder != self.saved_encoder && !ui.input(|i| i.pointer.any_down()) {
+                    let temp = self.encoder_file.with_extension("json.tmp");
+                    self.encoder_error = std::fs::write(&temp, json!(self.encoder).to_string())
+                        .and_then(|_| std::fs::rename(temp, &self.encoder_file)).is_err();
+                    if self.encoder_error {
+                        self.encoder = self.saved_encoder.clone();
+                    } else {
+                        self.saved_encoder = self.encoder.clone();
+                    }
+                }
+                if self.encoder_error {
+                    ui.colored_label(egui::Color32::LIGHT_RED, "Could not save encoder settings.");
+                }
+                ui.label("Native NVENC: Constant or Adaptive, 5-200 Mbps. FFmpeg uses the constant value on reconnect.");
+                let mut pacing = self.values["video"]["enforce_server_frame_pacing"].as_bool().unwrap_or(false);
+                if ui.checkbox(&mut pacing, "Smooth frame pacing").changed() {
+                    self.requests.send(ServerRequest::SetValues(vec![PathValuePair {
+                        path: parse_path("session_settings.video.enforce_server_frame_pacing"), value: json!(pacing),
+                    }])).ok();
+                }
+                ui.label("Applies live. Space out early application frames by up to 6 ms. Late frames do not wait.");
+                let video = &self.values["video"];
+                let mode = &video["bitrate"]["mode"];
+                let constant = mode["variant"] == "ConstantMbps";
+                let saved_image = mode["ConstantMbps"].as_u64().unwrap_or(30).clamp(5,200) as u32;
+                let mut image = self.image_drag.take().unwrap_or(saved_image);
+                let saved_depth = video["depth_bitrate_mbps"].as_f64().map(|v| v as f32);
+                let mut depth = self.depth_rate_drag.take().or(saved_depth).unwrap_or(5.);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Image bitrate");
+                    let slider = ui.add(egui::Slider::new(&mut image, 5..=200).suffix(" Mbps"));
+                    if slider.dragged() {
+                        self.image_drag = Some(image);
+                    } else if image != saved_image {
+                        self.requests.send(ServerRequest::SetValues(vec![PathValuePair {
+                            path: parse_path("session_settings.video.bitrate.mode.ConstantMbps"), value: json!(image),
+                        }])).ok();
+                    }
+                    ui.label(if constant { "Colour target" } else { "NVENC adaptive • slider sets FFmpeg fallback" });
+                });
+                if let Some(saved) = saved_depth {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Depth bitrate");
+                        let slider = ui.add(egui::Slider::new(&mut depth, 0.1..=100.0).suffix(" Mbps").fixed_decimals(1));
+                        if slider.dragged() {
+                            self.depth_rate_drag = Some(depth);
+                        } else if depth != saved {
+                            self.requests.send(ServerRequest::SetValues(vec![PathValuePair {
+                                path: parse_path("session_settings.video.depth_bitrate_mbps"), value: json!(depth),
+                            }])).ok();
+                        }
+                        if constant {
+                            ui.label(format!("Combined target with depth: {:.1} Mbps", image as f32 + depth));
+                        } else {
+                            ui.label("In addition to adaptive image bitrate");
+                        }
+                    });
+                } else {
+                    ui.label("Update the Direct server to use independent bitrate targets.");
+                }
+                ui.horizontal_wrapped(|ui| {
+                    let saved = video["depth_resolution_percent"].as_u64().unwrap_or(100) as u32;
+                    let mut percent = self.depth_drag.take().unwrap_or(saved);
+                    ui.label("Max depth resolution");
+                    let slider = ui.add(egui::Slider::new(&mut percent, 5..=100).suffix("%"));
+                    if slider.dragged() {
+                        self.depth_drag = Some(percent);
+                    } else if percent != saved {
+                        self.requests.send(ServerRequest::SetValues(vec![PathValuePair {
+                            path: parse_path("session_settings.video.depth_resolution_percent"), value: json!(percent),
+                        }])).ok();
+                    }
+                    if self.rate > 0 {
+                        let dim = |pixels: u32| (pixels * percent).div_ceil(100);
+                        ui.label(format!("Up to {} x {} per eye", dim(self.size.0), dim(self.size.1)));
+                    }
+                });
+                ui.label("Depth scales down to meet its own target. Neither slider is a hard traffic cap.");
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Use device resolution").clicked() {
                         let change = |key: &str, value| PathValuePair {

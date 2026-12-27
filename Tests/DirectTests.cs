@@ -1,4 +1,5 @@
 using System.IO.MemoryMappedFiles;
+using System.Diagnostics;
 using System.Numerics;
 using Xunit;
 
@@ -6,6 +7,46 @@ namespace Avtl;
 
 public class DirectTests
 {
+    [Theory]
+    [InlineData(60)]
+    [InlineData(72)]
+    [InlineData(90)]
+    public void FramePacingSmoothsBurstsWithoutAccumulatingDelayAfterStalls(int hz)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        long ms = Stopwatch.Frequency / 1000, period = Stopwatch.Frequency / hz;
+        long previous = 0;
+        long Release(long arrival)
+        {
+            previous = arrival + DirectPacer.Delay(period,arrival - previous);
+            return previous;
+        }
+        Assert.Equal(period,Release(period - 2*ms));
+        Assert.Equal(2*period,Release(2*period - ms));
+        Assert.Equal(5*period,Release(5*period));
+        Assert.Equal(5*period + ms + Math.Min(6*ms,period/2),Release(5*period + ms));
+        Assert.Equal(7*period,Release(7*period));
+    }
+
+    [Fact]
+    public void LiveDirectPacingFollowsTheVideoSettingWithoutAffectingSteamVr()
+    {
+        using var direct = new Host(direct:true);
+        using var steam = new Host();
+        foreach (bool enabled in new[] { true, false })
+        {
+            var data = new {
+                client_connections = new { beam = new { current_ip = "127.0.0.1", trusted = true, connection_state = "Streaming" } },
+                session_settings = new { video = new { enforce_server_frame_pacing = enabled } }
+            };
+            var message = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { event_type = new { id = "Session", data } });
+            Assert.Null(direct.Handle(message));
+            Assert.Equal(enabled,direct.DirectPacing);
+            Assert.Null(steam.Handle(message));
+            Assert.False(steam.DirectPacing);
+        }
+    }
+
     [Fact]
     public void FallbackOnlyLaunchesOncePerSustainedGapAndCancelsOnAppReturn()
     {
@@ -204,12 +245,56 @@ public class DirectTests
         host.Share(1234);
         view.Write(2088,235L);
         Assert.Equal(235,host.GpuStamp);
+        Assert.Equal(0,view.ReadInt64(2096));
+        host.RequestDepth(true);
+        Assert.Equal(view.ReadInt64(16),view.ReadInt64(2096));
+        Assert.False(host.HasDepth(235));
+        view.Write(2104,235L);
+        Assert.True(host.HasDepth(235));
+        Assert.False(host.HasDepth(234));
         host.BeginSession();
+        Assert.False(host.HasDepth(235));
+        Assert.Equal(0,view.ReadInt64(2096));
         host.Publish(true);
         Assert.Equal(3,view.ReadInt32(8));
         Assert.Equal(0,host.GpuStamp);
         Assert.Equal(0,view.ReadInt64(2080));
         Assert.Equal(0,host.ReadImage(buffer,0));
+    }
+
+    [Fact]
+    public void CpuDepthUsesBothEyesAndTheSameVerticalFlipAsVideo()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var rgba = new byte[384 * 108 * 4];
+        for (int y=0;y<108;y++)
+            for (int x=0;x<384;x++)
+                rgba[(384*y+x)*4+3] = (byte)((x < 192 ? 10 : 100) + (y < 54 ? 1 : 2));
+        var grid = new byte[192 * 54];
+        DirectServer.SampleDepth(rgba,384,108,grid,192,54);
+        Assert.Equal(12,grid[95]);
+        Assert.Equal(102,grid[96]);
+        Assert.Equal(11,grid[^192]);
+        Assert.Equal(101,grid[^1]);
+    }
+
+    [Fact]
+    public void PercentageDepthPreservesThinEdgesAndEyeSeparation()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        Assert.Equal(960,DirectServer.DepthDimension(1920,50));
+        Assert.Equal(544,DirectServer.DepthDimension(1088,50));
+        Assert.Equal(711,DirectServer.DepthDimension(1920,37));
+        Assert.Equal(403,DirectServer.DepthDimension(1088,37));
+        var rgba = new byte[4*2*4];
+        rgba[3] = 64;
+        rgba[^1] = 32;
+        var half = new byte[2];
+        DirectServer.SampleDepth(rgba,4,2,half,2,1);
+        Assert.Equal(new byte[]{64,32},half);
+        var full = new byte[8];
+        DirectServer.SampleDepth(rgba,4,2,full,4,2);
+        Assert.Equal(new byte[]{0,0,0,32,64,0,0,0},full);
     }
 
     [Fact]
@@ -246,11 +331,39 @@ public class DirectTests
     }
 
     [Fact]
-    public void NativeEncoderEmitsEachFrameImmediatelyAndHonorsKeyframeRequests()
+    public void DirectEncoderPreferencesApplyOnReloadAndRejectUnknownOptions()
+    {
+        var file = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(file,"""{"Backend":"native","Preset":4,"SpatialAQ":8}""");
+            Assert.Equal(new DirectEncoderSettings("native",4,8),DirectEncoderSettings.Load(file));
+            File.WriteAllText(file,"""{"Backend":"libx264","Preset":1,"SpatialAQ":0}""");
+            Assert.Equal("libx264",DirectEncoderSettings.Load(file).Backend);
+            foreach (string invalid in new[] {
+                """{"Backend":"unknown","Preset":4,"SpatialAQ":8}""",
+                """{"Backend":"auto","Preset":8,"SpatialAQ":8}""",
+                """{"Backend":"native","Preset":4,"SpatialAQ":16}""",
+                "{"
+            })
+            {
+                File.WriteAllText(file,invalid);
+                Assert.Equal(new DirectEncoderSettings(),DirectEncoderSettings.Load(file));
+            }
+        }
+        finally { File.Delete(file); }
+    }
+
+    [Theory]
+    [InlineData(1,0)]
+    [InlineData(1,8)]
+    [InlineData(4,8)]
+    [InlineData(7,15)]
+    public void NativeEncoderEmitsEachFrameImmediatelyAndHonorsKeyframeRequests(int preset,int aq)
     {
         if (Environment.GetEnvironmentVariable("BEAM_TEST_NVENC") != "1") return;
         var gpu = DirectGpu.Available().First(g => g.Codec == "NVENC");
-        using var encoder = DirectNvenc.TryOpen(3840,1088,60,30,gpu.Index);
+        using var encoder = DirectNvenc.TryOpen(3840,1088,60,30,gpu.Index,preset,aq);
         Assert.NotNull(encoder);
         Assert.NotEqual(0,encoder.Share());
         Assert.False(encoder.Receive(1234));
@@ -285,7 +398,7 @@ public class DirectTests
             Assert.True(DirectEncoder.Probe(exe,gpu,3840,1088,60,30));
         }
         using (var encoder = new DirectEncoder(exe,3840,1088,60,codec,
-            (t,data,key,config) => results.Add((t,key,data.Length,config?.Length ?? 0)),30,gpu?.Index ?? -1))
+            (t,data,key,config) => results.Add((t,key,data.Length,config?.Length ?? 0)),30_000_000,gpu?.Index ?? -1))
         {
             for (int i=1; i<=35; i++)
             {

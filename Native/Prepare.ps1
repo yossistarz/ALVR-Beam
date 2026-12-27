@@ -14,7 +14,7 @@ if (!(Test-Path "$work\.git")) {
 if ((git -C $work rev-parse HEAD) -ne $pin) {
     throw 'Unexpected native build checkout under .deps\alvr. Preserve any local changes before replacing it.'
 }
-foreach ($file in 'client.patch','frames.patch') {
+foreach ($file in 'client.patch','frames.patch','depth-codec.patch','depth-client.patch') {
     $patch = "$PSScriptRoot\$file"
     $PSNativeCommandUseErrorActionPreference = $false
     git -C $work apply --check --reverse --ignore-space-change --recount $patch 2>$null
@@ -24,3 +24,4 @@ foreach ($file in 'client.patch','frames.patch') {
         git -C $work apply --ignore-space-change --recount $patch
     }
 }
+Copy-Item "$PSScriptRoot\beam_depth.rs" "$work\alvr\client_core\src\beam_depth.rs"

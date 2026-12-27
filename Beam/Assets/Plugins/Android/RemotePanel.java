@@ -47,7 +47,7 @@ final class RemotePanel extends LinearLayout {
     private static final String[] MODIFIER_NAMES = {"Ctrl","Shift","Alt","Win"};
     private int zoom, gain;
     private static final String[] HEIGHT = {"Low","Eye"}, OVERLAY = {"Auto","Show","Hide"},
-        WARP = {"Rotation","2 m","Off"};
+        WARP = {"Rotation","2 m","Off","Depth","XREAL plane"};
     private final PcControls pc;
     private final Activity activity;
     private final SharedPreferences settings;
@@ -376,7 +376,7 @@ final class RemotePanel extends LinearLayout {
     }
 
     void glasses(int dof, boolean supportsSix, boolean switching, int neckStrength, int brightness, int brightnessCount,
-                 int tint, int tintCount, boolean applying, String hint, String message) {
+                 int tint, int tintCount, boolean applying, String hint, String message, boolean paced) {
         if (!page.equals("quick")) return;
         quickList.removeAllViews();
         boolean busy = switching || applying;
@@ -396,6 +396,23 @@ final class RemotePanel extends LinearLayout {
             if (!supported || busy) choice.setAlpha(.45f);
         }
         text(quickList,hint,13,GRAY,-1,8);
+        text(quickList,"VIDEO FRAME TIMING",12,GRAY,-1,20);
+        LinearLayout timing = line(quickList,48,8);
+        for (int mode = 0; mode < 2; mode++) {
+            boolean smooth = mode == 1;
+            boolean active = smooth == paced;
+            TextView option = button(timing,smooth ? "Paced" : "Original",0,smooth ? 8 : 0,
+                () -> pc.action(smooth ? "quickPacing1" : "quickPacing0"));
+            option.setSelected(active);
+            option.setEnabled(!active && !busy);
+            if (active) {
+                option.setTextColor(ORANGE);
+                surface(option,0xff462820,14);
+            }
+            if (busy) option.setAlpha(.45f);
+        }
+        text(quickList,paced ? "Choose a frame just before each XR render." :
+            "Use the first available frame and retry before rendering.",13,GRAY,-1,8);
         text(quickList,"HEAD PREDICTION",12,GRAY,-1,20);
         predictionOptions(new String[]{"Off","Original","Adaptive"},0,busy);
         if (headMode >= 2) {
@@ -635,6 +652,8 @@ final class RemotePanel extends LinearLayout {
     private void choices(String title, String[] options, int selected) {
         title(title);
         LinearLayout list = scroll();
+        if (page.equals("warp"))
+            text(list,"Depth warps each surface separately. XREAL plane asks the glasses to stabilize one distance at the centre of your view, without local position warping. Both use rotation without position tracking.",14,GRAY,-1,12);
         for (int i = 0; i < options.length; i++) {
             int value = i;
             TextView choice = button(list,options[i]+(selected == i ? "   ✓" : ""),54,10,() -> {

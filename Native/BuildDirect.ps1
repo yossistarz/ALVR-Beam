@@ -18,6 +18,7 @@ git -C $work apply --check --reverse --ignore-space-change --recount $patch 2>$n
 $applied = $LASTEXITCODE -eq 0
 $PSNativeCommandUseErrorActionPreference = $true
 if (!$applied) { git -C $work apply --ignore-space-change --recount $patch }
+& "$PSScriptRoot\PrepareDepth.ps1" -Work $work
 if (Test-Path "$root\.deps\cargo\bin\cargo.exe") {
     $env:CARGO_HOME = "$root\.deps\cargo"
     $env:RUSTUP_HOME = "$root\.deps\rustup"

@@ -7,19 +7,30 @@ using UnityEngine.UI;
 
 namespace Avtl
 {
-    public enum WarpMode { Rotation, Focus, Off }
+    public enum WarpMode { Rotation, Focus, Off, Depth, XrealPlane }
 
     public sealed class PhonePanel
     {
         public WarpMode Warp { get; private set; } = WarpMode.Rotation;
+        public bool Paced { get; private set; }
+
+        public void SetPacing(bool enabled)
+        {
+            Paced = enabled;
+            PlayerPrefs.SetInt("framePacing",enabled ? 1 : 0);
+            PlayerPrefs.Save();
+        }
+
         double fastUntil, onsetUntil;
         public FrameTiming FrameTiming
         {
             get
             {
                 double now = Time.realtimeSinceStartupAsDouble;
-                if (glassesOnly || now >= fastUntil) return FrameTiming.Normal;
-                return now < onsetUntil ? FrameTiming.Latest : FrameTiming.Retry;
+                bool fast = !glassesOnly && now < fastUntil;
+                if (fast && now < onsetUntil) return FrameTiming.Latest;
+                if (Paced) return FrameTiming.Paced;
+                return fast ? FrameTiming.Retry : FrameTiming.Normal;
             }
         }
         static readonly Color Ink = new Color32(250, 250, 254, 255);
@@ -62,7 +73,8 @@ namespace Avtl
             this.glasses = glasses;
             this.visibility = visibility;
 #if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
-            Warp = (WarpMode)Mathf.Clamp(PlayerPrefs.GetInt("warp",0),0,2);
+            Warp = (WarpMode)Mathf.Clamp(PlayerPrefs.GetInt("warp",0),0,(int)WarpMode.XrealPlane);
+            Paced = PlayerPrefs.GetInt("framePacing",0) == 1;
             visibility.Mode = (OverlayMode)Mathf.Clamp(PlayerPrefs.GetInt("overlay",0),0,2);
             // Preserve the former "Outline only" preference when upgrading.
             visibility.ShowTargets = PlayerPrefs.GetInt("handStyle",0) == 0;
@@ -217,7 +229,7 @@ namespace Avtl
         {
 #if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
             pc?.CallStatic("glasses",dof,supportsSix,switching,neckStrength,brightness.Value,brightness.Count,
-                dimming.Value,dimming.Count,brightness.Requested >= 0 || dimming.Requested >= 0,hint,message);
+                dimming.Value,dimming.Count,brightness.Requested >= 0 || dimming.Requested >= 0,hint,message,Paced);
 #endif
         }
 
@@ -327,7 +339,7 @@ namespace Avtl
                         PlayerPrefs.SetInt("handStyle",visibility.ShowTargets ? 0 : 1);
                         PlayerPrefs.Save();
                         break;
-                    case "warp0": case "warp1": case "warp2":
+                    case "warp0": case "warp1": case "warp2": case "warp3": case "warp4":
                         Warp = (WarpMode)(action[4] - '0');
                         PlayerPrefs.SetInt("warp",(int)Warp);
                         PlayerPrefs.Save();
@@ -450,11 +462,12 @@ namespace Avtl
             }
             Button("Recenter View", 305, recenter, false, -157, 298);
             Button(muted ? "Unmute" : "Mute", 305, audio, false, 157, 298);
-            string warp = Warp == WarpMode.Rotation ? "Rotation" : Warp == WarpMode.Focus ? "2 m" : "Off";
+            string warp = Warp == WarpMode.Rotation ? "Rotation" : Warp == WarpMode.Focus ? "2 m" :
+                Warp == WarpMode.Depth ? "Depth" : "Off";
             Button("Warp: " + warp, 433, () =>
             {
                 Warp = Warp == WarpMode.Rotation ? WarpMode.Focus :
-                    Warp == WarpMode.Focus ? WarpMode.Off : WarpMode.Rotation;
+                    Warp == WarpMode.Focus ? WarpMode.Depth : Warp == WarpMode.Depth ? WarpMode.Off : WarpMode.Rotation;
                 Debug.Log("[AVTL] Warp: " + Warp);
                 Draw();
             }, false, -157, 298);

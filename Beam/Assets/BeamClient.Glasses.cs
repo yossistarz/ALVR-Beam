@@ -97,6 +97,17 @@ namespace Avtl
                 case NotTrackingReason.CameraUnavailable: return "Tracking camera unavailable.";
             }
 #endif
+#if AVTL_DEPTH_HD
+            if (mode == Tracking.Position && phone.Warp == WarpMode.Focus)
+                return alvr?.HasDepth == true ? $"2 m warp; depth feed: {alvr.Depth.width/2} x {alvr.Depth.height} per eye." :
+                    "2 m warp; no depth map received.";
+#endif
+            if (mode == Tracking.Position && phone.Warp == WarpMode.XrealPlane)
+                return planeActive ? $"XREAL plane requested: {planeDistance:F2} m" +
+                    (alvr.FocusMetres > 0 ? "." : " (default).") : "Waiting for XREAL display.";
+            if (mode == Tracking.Position && phone.Warp == WarpMode.Depth)
+                return alvr?.HasDepth == true ? $"Depth: {alvr.Depth.width/2} x {alvr.Depth.height} per eye." :
+                    "No depth map. Using 2 m stabilization.";
             return mode == Tracking.Position ? "Position and rotation tracked." :
                 "6DoF selected. Waiting for position tracking…";
         }
@@ -170,6 +181,12 @@ namespace Avtl
                 return;
             }
             if (!quickOpen || switching || brightness.Requested >= 0 || dimming.Requested >= 0) return;
+            if (action == "quickPacing0" || action == "quickPacing1")
+            {
+                phone.SetPacing(action == "quickPacing1");
+                quickDirty = true;
+                return;
+            }
             if (action == "quickLead0" || action == "quickLead15" || action == "quickLead30" || action == "quickLead45")
             {
                 prediction.SetLimit(int.Parse(action.Substring("quickLead".Length)));

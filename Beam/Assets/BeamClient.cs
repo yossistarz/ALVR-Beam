@@ -17,6 +17,10 @@ namespace Avtl
         readonly Dictionary<IPAddress, string> hosts = new Dictionary<IPAddress, string>();
         Camera display;
         Material stereo;
+#if AVTL_FORWARD
+        ForwardDepth forward;
+        bool projecting;
+#endif
         Mesh screen;
         MeshRenderer background;
         PhonePanel phone;
@@ -83,6 +87,14 @@ namespace Avtl
             display.allowHDR = false;
             display.allowMSAA = false;
             stereo = new Material(Resources.Load<Shader>("Stereo"));
+#if AVTL_FORWARD
+            forward = new ForwardDepth();
+            Debug.Log($"[AVTL] Forward depth supported: {forward.Supported}");
+#endif
+#if AVTL_DEPTH_HD
+            stereo.EnableKeyword("AVTL_DEPTH_HD");
+            Debug.Log("[AVTL] DepthHD comparison: measured hits, no surface smoothing; 2 m keeps depth delivery");
+#endif
             var video = new GameObject("Stereo background", typeof(MeshFilter), typeof(MeshRenderer));
             video.transform.SetParent(transform, false);
             screen = new Mesh
@@ -310,6 +322,8 @@ namespace Avtl
 
         void CloseStream()
         {
+            ResetPlane();
+            measureDraw = false;
             prediction.Reset();
             predictionReported = false;
             quickOpen = false;
@@ -323,6 +337,11 @@ namespace Avtl
             visibility.Receive(Discovery.Desktop, 0);
             background.enabled = false;
             stereo.mainTexture = null;
+#if AVTL_FORWARD
+            stereo.DisableKeyword("AVTL_FORWARD");
+            projecting = false;
+            forward.Dispose();
+#endif
             overlay.Hide();
             input?.Release();
             phone.SetInput(null);
@@ -407,6 +426,9 @@ namespace Avtl
             }
             lastTracked = Time.realtimeSinceStartup;
             orientation = origin * rotation;
+#if AVTL_MOTION
+            if (live) ReplayPose(ref point,ref orientation);
+#endif
             // A temporary loss of 6DoF position is not a request for simulated motion.
             translation.Sample(mode,origin * point,orientation,
                 active == TrackingType.MODE_3DOF && !switching ? neckStrength * 25 : 0);
@@ -417,6 +439,9 @@ namespace Avtl
             if (!head.TryGetFeatureValue(CommonUsages.deviceAngularVelocity, out var spin)) spin = Vector3.zero;
             linear = origin * linear;
             var angular = origin * spin;
+#if AVTL_MOTION
+            linear = angular = Vector3.zero;
+#endif
             prediction.Adjust(Time.realtimeSinceStartupAsDouble,alvr.HeadPredictionSeconds,
                 position,orientation,ref linear,ref angular,mode == Tracking.Position);
             if (!predictionReported && (int)prediction.Mode >= 2 &&
@@ -433,8 +458,43 @@ namespace Avtl
                     Fail("GPU video import failed during fast response.");
                     return;
                 }
-                UpdateEye(0);
-                UpdateEye(1);
+                var warp = translation.EffectiveWarp(phone.Warp);
+#if AVTL_MOTION
+                warp = motionWarp;
+#endif
+                UpdateDisplay(warp);
+#if AVTL_FORWARD
+                bool project = warp == WarpMode.Depth && alvr.HasDepth && forward.Supported;
+                if (project != projecting)
+                {
+                    projecting = project;
+                    if (project)
+                    {
+                        stereo.EnableKeyword("AVTL_FORWARD");
+                        Debug.Log("[AVTL] Forward depth active");
+                    }
+                    else stereo.DisableKeyword("AVTL_FORWARD");
+                }
+                if (project)
+                    forward.Project(stereo,alvr.Depth,alvr.Frame,eyes,projections,orientation,position + StandingHeight,
+                        measureDraw ? gpuMarker : IntPtr.Zero);
+                else if (warp == WarpMode.Depth) warp = WarpMode.Focus;
+#else
+                if (warp == WarpMode.Depth)
+                {
+                    if (alvr.HasDepth)
+                    {
+                        stereo.SetTexture("_BeamDepth",alvr.Depth);
+                        stereo.SetVector("_DepthLimits",alvr.DepthLimits);
+                    }
+                    else warp = WarpMode.Focus;
+                }
+#endif
+                UpdateEye(0,warp);
+                UpdateEye(1,warp);
+#if AVTL_MOTION
+                CaptureEyes(warp);
+#endif
                 if (input.Calibration != null) hud.text = input.Calibration.Message;
                 if (input.Calibration != null || visibility.Visible(Time.unscaledTime))
                     overlay.Update(input, position + StandingHeight, orientation, visibility.ShowTargets);
@@ -485,6 +545,15 @@ namespace Avtl
                 if (GlassesOnly) alvr.SetMicrophone(0);
                 phone.UpdateRemote(alvr);
                 if (alvr == null) return;
+                var selectedWarp = translation.EffectiveWarp(phone.Warp);
+                bool request = selectedWarp == WarpMode.Depth || selectedWarp == WarpMode.XrealPlane;
+#if AVTL_MOTION
+                request = true;
+#elif AVTL_DEPTH_HD
+                // Keep the entire depth pipeline active on both sides of the shader comparison.
+                request |= selectedWarp == WarpMode.Focus;
+#endif
+                alvr.RequestDepth(request,selectedWarp == WarpMode.XrealPlane);
                 if (quickOpen && !GlassesOnly) UpdateGlasses();
                 if (calibration != input.Calibration) Refresh();
             }
@@ -530,11 +599,11 @@ namespace Avtl
             else if (approval != null && (live || alvr.Video == null)) CheckCompanion();
         }
 
-        void UpdateEye(int i)
+        void UpdateEye(int i,WarpMode warp)
         {
             var frame = i == 0 ? alvr.Frame.left : alvr.Frame.right;
             frame.Bind(stereo, i, eyes[i], projections[i], orientation, translation.Position + StandingHeight,
-                translation.EffectiveWarp(phone.Warp));
+                warp);
         }
 
         static bool GlassesOnly => XREALMultiResumeMediator.Singleton != null &&
@@ -556,6 +625,9 @@ namespace Avtl
 
         void OnDestroy()
         {
+#if AVTL_MOTION
+            EndCapture();
+#endif
             scan?.Dispose();
             CloseStream();
             overlay.Dispose();

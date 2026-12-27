@@ -188,12 +188,14 @@ public partial class StreamerWindow : Window
         try
         {
             await Task.Run(() => {
-                DirectServer.Initialize(Path.Combine(Path.GetDirectoryName(ManualVideo)!,"Direct"));
+                var directory = Path.Combine(Path.GetDirectoryName(ManualVideo)!,"Direct");
+                DirectServer.Initialize(directory);
                 try
                 {
                     var server = new DirectServer(exchange,binary,encoder,
                         text => Dispatcher.InvokeAsync(() => Notice.Text = text),
-                        (w,h) => Dispatcher.Invoke(() => DirectWaiting.Render(w,h)), () => host.DirectAdapter);
+                        (w,h) => Dispatcher.Invoke(() => DirectWaiting.Render(w,h)),
+                        () => host.DirectAdapter, () => host.DirectPacing, Path.Combine(directory,"encoder.json"));
                     server.Run(stop.Token);
                 }
                 finally { DirectServer.Shutdown(); }

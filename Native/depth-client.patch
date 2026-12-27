@@ -1,0 +1,81 @@
+diff --git a/alvr/client_core/src/c_api.rs b/alvr/client_core/src/c_api.rs
+index f5e98c6..654c04f 100644
+--- a/alvr/client_core/src/c_api.rs
++++ b/alvr/client_core/src/c_api.rs
+@@ -912,6 +912,47 @@ pub unsafe extern "C" fn alvr_render_stream_opengl(
+
+ static DECODER_SOURCE: OptLazy<VideoDecoderSource> = alvr_common::lazy_mut_none();
+
++#[path = "beam_depth.rs"]
++mod beam_depth;
++type DepthFrames = std::sync::Arc<Mutex<beam_depth::Frames>>;
++static DEPTH: Lazy<Mutex<DepthFrames>> = Lazy::new(Default::default);
++
++#[no_mangle]
++pub extern "C" fn avtl_request_depth(enabled: bool) -> bool {
++    let command = if enabled { beam_depth::ON } else { beam_depth::OFF };
++    if let Some(context) = &*CLIENT_CORE_CONTEXT.lock() {
++        if let Some(sender) = &mut *context.connection_context.control_sender.lock() {
++            return sender.send(&alvr_packets::ClientControlPacket::ReservedBuffer(command.to_vec())).is_ok();
++        }
++    }
++    false
++}
++
++#[no_mangle]
++pub extern "C" fn avtl_gpu_report(upload: u32, clear: u32, project: u32, draw: u32, app: u32) {
++    let mut bytes = beam_depth::GPU.to_vec();
++    for us in [upload, clear, project, draw, app] {
++        bytes.extend(us.to_le_bytes());
++    }
++    if let Some(context) = &*CLIENT_CORE_CONTEXT.lock() {
++        if let Some(sender) = &mut *context.connection_context.control_sender.lock() {
++            sender.send(&alvr_packets::ClientControlPacket::ReservedBuffer(bytes)).ok();
++        }
++    }
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn avtl_take_depth(stamp: u64, dst: *mut u8, capacity: usize) -> u32 {
++    let Some(map) = DEPTH.lock().lock().take(stamp) else {
++        return 0;
++    };
++    if dst.is_null() || map.pixels.len() > capacity {
++        return 0;
++    }
++    ptr::copy_nonoverlapping(map.pixels.as_ptr(), dst, map.pixels.len());
++    u32::from(map.width) | (u32::from(map.height) << 16)
++}
++
+ #[repr(u8)]
+ pub enum AlvrMediacodecPropType {
+     Float,
+@@ -950,6 +991,10 @@ pub struct AlvrDecoderConfig {
+ /// alvr_initialize() must be called before alvr_create_decoder
+ #[no_mangle]
+ pub extern "C" fn alvr_create_decoder(config: AlvrDecoderConfig) {
++    let h264 = matches!(config.codec, AlvrCodec::H264);
++    // Late callbacks from an old decoder can only access their old map.
++    let frames = DepthFrames::default();
++    *DEPTH.lock() = frames.clone();
+     let config = VideoDecoderConfig {
+         codec: match config.codec {
+             AlvrCodec::H264 => CodecType::H264,
+@@ -1013,6 +1058,17 @@ pub extern "C" fn alvr_create_decoder(config: AlvrDecoderConfig) {
+
+     if let Some(context) = &*CLIENT_CORE_CONTEXT.lock() {
+         context.set_decoder_input_callback(Box::new(move |timestamp, buffer| {
++            if h264 {
++                let stamp = timestamp.as_nanos() as u64;
++                if let Some((range, grid)) = beam_depth::extract(buffer) {
++                    frames.lock().put(stamp, grid);
++                    let mut video = Vec::with_capacity(buffer.len() - range.len());
++                    video.extend_from_slice(&buffer[..range.start]);
++                    video.extend_from_slice(&buffer[range.end..]);
++                    return sink.push_nal(timestamp, &video);
++                }
++                frames.lock().take(stamp);
++            }
+             sink.push_nal(timestamp, buffer)
+         }));
+     }

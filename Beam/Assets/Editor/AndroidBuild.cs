@@ -44,8 +44,8 @@ namespace Avtl
 
             PlayerSettings.companyName = "AVTL";
             PlayerSettings.productName = "ALVR Beam";
-            PlayerSettings.bundleVersion = "0.13.0";
-            PlayerSettings.Android.bundleVersionCode = 36;
+            PlayerSettings.bundleVersion = "0.14.0";
+            PlayerSettings.Android.bundleVersionCode = 37;
             PlayerSettings.Android.optimizedFramePacing = false;
             PlayerSettings.SetApplicationIdentifier(NamedBuildTarget.Android, "com.avtl.beam");
             PlayerSettings.SetScriptingBackend(NamedBuildTarget.Android, ScriptingImplementation.IL2CPP);
@@ -82,14 +82,35 @@ namespace Avtl
             }
             EditorBuildSettings.scenes = new[] {new EditorBuildSettingsScene(scene, true)};
             bool replay = System.Array.IndexOf(System.Environment.GetCommandLineArgs(), "-avtlReplay") >= 0;
-            string output = replay ? "../Build/DeviceTests/AVTL-Replay.apk" : "../Build/ALVR-Beam.apk";
+            bool motion = System.Array.IndexOf(System.Environment.GetCommandLineArgs(), "-avtlMotionReplay") >= 0;
+            bool depthHD = System.Array.IndexOf(System.Environment.GetCommandLineArgs(), "-avtlDepthHD") >= 0;
+            bool forward = System.Array.IndexOf(System.Environment.GetCommandLineArgs(), "-avtlForwardDepth") >= 0;
+            string output = forward ? "../Build/DeviceTests/AVTL-Forward.apk" :
+                depthHD ? "../Build/DeviceTests/AVTL-DepthHD.apk" :
+                motion ? "../Build/DeviceTests/AVTL-Motion.apk" :
+                replay ? "../Build/DeviceTests/AVTL-Replay.apk" : "../Build/ALVR-Beam.apk";
             Directory.CreateDirectory(Path.GetDirectoryName(output));
-            var result = BuildPipeline.BuildPlayer(new BuildPlayerOptions {
-                scenes = new[] {scene}, locationPathName = output, target = BuildTarget.Android,
-                extraScriptingDefines = replay ? new[] {"AVTL_REPLAY"} : System.Array.Empty<string>()
-            });
-            if (result.summary.result != BuildResult.Succeeded)
-                throw new BuildFailedException(result.summary.result.ToString());
+            bool previousTiming = PlayerSettings.enableFrameTimingStats;
+            try
+            {
+                if (!depthHD && !replay) PlayerSettings.enableFrameTimingStats = true;
+                var result = BuildPipeline.BuildPlayer(new BuildPlayerOptions {
+                    scenes = new[] {scene}, locationPathName = output, target = BuildTarget.Android,
+                    extraScriptingDefines = depthHD ? new[] {"AVTL_DEPTH_HD"} :
+                        motion ? new[] {"AVTL_REPLAY","AVTL_MOTION","AVTL_FORWARD"} :
+                        replay ? new[] {"AVTL_REPLAY"} : new[] {"AVTL_FORWARD"}
+                });
+                if (result.summary.result != BuildResult.Succeeded)
+                    throw new BuildFailedException(result.summary.result.ToString());
+            }
+            finally
+            {
+                if (PlayerSettings.enableFrameTimingStats != previousTiming)
+                {
+                    PlayerSettings.enableFrameTimingStats = previousTiming;
+                    AssetDatabase.SaveAssets();
+                }
+            }
         }
 
         static void VerifyProjections()

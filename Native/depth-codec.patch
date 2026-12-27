@@ -1,0 +1,44 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 6f95f24..e109114 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -223,6 +223,7 @@ dependencies = [
+  "app_dirs2",
+  "env_logger",
+  "mdns-sd",
++ "miniz_oxide",
+  "ndk 0.9.0",
+  "ndk-context",
+  "rand 0.9.0",
+@@ -407,6 +408,7 @@ dependencies = [
+  "headers",
+  "hyper 0.14.32",
+  "mdns-sd",
++ "miniz_oxide",
+  "profiling",
+  "reqwest 0.11.27",
+  "rosc",
+diff --git a/alvr/client_core/Cargo.toml b/alvr/client_core/Cargo.toml
+index 364f0d7..e9c1cd9 100644
+--- a/alvr/client_core/Cargo.toml
++++ b/alvr/client_core/Cargo.toml
+@@ -24,6 +24,7 @@ alvr_system_info.workspace = true
+
+ app_dirs2 = "2"
+ mdns-sd = "0.13"
++miniz_oxide = "=0.8.5"
+ rand = "0.9"
+ serde = "1"
+ serde_json = "1"
+diff --git a/alvr/server_core/Cargo.toml b/alvr/server_core/Cargo.toml
+index 554dcb4..eacd008 100644
+--- a/alvr/server_core/Cargo.toml
++++ b/alvr/server_core/Cargo.toml
+@@ -39,6 +39,7 @@ hyper = { version = "0.14", features = [
+     "tcp",
+ ] }
+ mdns-sd = "0.13"
++miniz_oxide = "=0.8.5"
+ profiling = { version = "1", optional = true }
+ reqwest = "0.11" # not used but webserver does not work without it. todo: investigate
+ rosc = "0.10"

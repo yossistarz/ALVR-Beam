@@ -5,8 +5,14 @@ param(
     [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\6000.3.5f2\Editor',
     [switch]$ReuseNative,
     [switch]$ImportOnly,
-    [switch]$Replay
+    [switch]$Replay,
+    [switch]$MotionReplay,
+    [switch]$DepthHD,
+    [switch]$ForwardDepth
 )
+if (@($Replay,$MotionReplay,$DepthHD,$ForwardDepth | Where-Object { $_.IsPresent }).Count -gt 1) {
+    throw 'Choose one test build.'
+}
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 Set-Location $PSScriptRoot
@@ -19,10 +25,13 @@ $log = "$PSScriptRoot\.deps\unity.log"
 $arguments = "-batchmode -nographics -quit -projectPath `"$PSScriptRoot\Beam`" -buildTarget Android -logFile `"$log`""
 if (!$ImportOnly) { $arguments += ' -executeMethod Avtl.AndroidBuild.Build' }
 if ($Replay) { $arguments += ' -avtlReplay' }
+if ($MotionReplay) { $arguments += ' -avtlMotionReplay' }
+if ($DepthHD) { $arguments += ' -avtlDepthHD' }
+if ($ForwardDepth) { $arguments += ' -avtlForwardDepth' }
 $process = Start-Process "$Editor\Unity.exe" -PassThru -ArgumentList $arguments
 $process.WaitForExit()
 if ($process.ExitCode -ne 0 -or (Select-String -Quiet -Path $log -Pattern 'Shader error in')) {
     Select-String -Path $log -Pattern 'error CS|Exception:|error:|failed|FAILURE:|Shader error in' | Select-Object -Last 10 -ExpandProperty Line
     throw "Unity failed. See $log"
 }
-if (!$ImportOnly) { & .\Tests\VerifyApk.ps1 -Editor $Editor -Replay:$Replay }
+if (!$ImportOnly) { & .\Tests\VerifyApk.ps1 -Editor $Editor -Replay:$Replay -MotionReplay:$MotionReplay -DepthHD:$DepthHD -ForwardDepth:$ForwardDepth }

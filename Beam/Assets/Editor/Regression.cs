@@ -524,6 +524,8 @@ namespace Avtl
             var point = new Vector3(.3f,1.5f,.2f);
             head.Sample(Tracking.Rotation,point,forward,0);
             head.Sample(Tracking.Rotation,point,right,0);
+            Require(head.EffectiveWarp(WarpMode.XrealPlane) == WarpMode.Rotation,
+                "XREAL plane requested without position tracking");
             Require(head.Position == Vector3.zero && head.Velocity(point,spin) == Vector3.zero &&
                 head.EffectiveWarp(WarpMode.Focus) == WarpMode.Rotation,"Off must keep 3DoF rotation-only");
             head.Sample(Tracking.Rotation,point,forward,100);
@@ -552,6 +554,8 @@ namespace Avtl
             Require(Vector3.Distance(head.Position,turn*.5f) < .00001f,"Tracking recovery jumped");
             head.Sample(Tracking.Position,point,forward,100);
             head.Sample(Tracking.Position,point+Vector3.right*.1f,right,100);
+            Require(head.EffectiveWarp(WarpMode.XrealPlane) == WarpMode.XrealPlane,
+                "XREAL plane was not restored after 6DoF recovery");
             Require(Vector3.Distance(head.Position,turn*.5f+Vector3.right*.1f) < .00001f &&
                 head.Velocity(point,spin) == point,"6DoF must use only measured motion after rebasing");
             before = head.Position;
@@ -559,6 +563,244 @@ namespace Avtl
             head.Sample(Tracking.Rotation,Vector3.zero,right,0);
             head.Sample(Tracking.Rotation,Vector3.zero,forward,0);
             Require(Vector3.Distance(head.Position,before) < .00001f,"3DoF switch or disabling compensation jumped");
+        }
+
+        static void CheckDepthEdges(Camera camera, RenderTexture target, Texture2D readback, Texture2D video,
+            Texture2D grid, Material mat, Eye left, Eye right, Vector4 projection, ForwardDepth forward = null)
+        {
+            // One bright stroke just inside each side of a panel at 1 m.
+            // The previous UV must not show a second copy as the panel moves.
+            var pixels = new Color32[256*72];
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                int x = i % 128;
+                pixels[i] = new Color(x == 34 || x == 35 ? 1 : 0, x == 92 || x == 93 ? 1 : 0,0);
+            }
+            video.SetPixels32(pixels);
+            video.Apply(false);
+            int eyeWidth = grid.width / 2;
+            var codes = new byte[grid.width * grid.height];
+            int missing = 0, ghosts = 0;
+            foreach (byte rear in new byte[] { 0, 32 })
+            {
+                for (int i = 0; i < codes.Length; i++)
+                    codes[i] = i%eyeWidth >= eyeWidth/4 && i%eyeWidth < eyeWidth*3/4 ? (byte)64 : rear;
+                grid.LoadRawTextureData(codes);
+                grid.Apply(false);
+                mat.SetVector("_DepthLimits",new Vector4(1,1,0,0));
+                foreach (float shift in new[] { -.06f, -.025f, 0, .025f, .06f })
+                {
+                    left.Bind(mat,0,left,projection,Quaternion.identity,Vector3.right*shift,WarpMode.Depth);
+                    right.Bind(mat,1,right,projection,Quaternion.identity,Vector3.right*shift,WarpMode.Depth);
+                    forward?.Project(mat,grid,new StereoFrame { left=left, right=right },new[] { left,right },
+                        new[] { projection,projection },Quaternion.identity,Vector3.right*shift);
+                    for (int eye = 0; eye < 2; eye++)
+                    {
+                        camera.transform.position = eye == 0 ? left.position : right.position;
+                        camera.Render();
+                        RenderTexture.active = target;
+                        readback.ReadPixels(new Rect(0,0,128,72),0,0,false);
+                        for (int channel = 0; channel < 2; channel++)
+                        {
+                            float expected = 64 + (channel == 0 ? -29 : 29)*1.1f - 160*shift;
+                            float peak = 0, trail = 0;
+                            int tailX = -1;
+                            for (int x = 0; x < 128; x++)
+                            {
+                                float value = readback.GetPixel(x,36)[channel];
+                                if (Mathf.Abs(x+.5f-expected) < 2) peak = Mathf.Max(peak,value);
+                                else if (value > trail) { trail = value; tailX = x; }
+                            }
+                            if (peak < .7f)
+                            {
+                                Debug.Log($"Depth miss: {eyeWidth}, rear {rear}, shift {shift}, eye {eye}, ch{channel}, peak {peak}");
+                                missing++;
+                            }
+                            if (trail > .15f)
+                            {
+                                if (eye == 0) Debug.Log($"Depth trail: {rear}, {shift}, ch{channel}, expected {expected}, x={tailX} v={trail}");
+                                ghosts++;
+                            }
+                        }
+                    }
+                }
+            }
+            Require(missing == 0 && ghosts == 0, $"Depth edges: {missing} missing, {ghosts} duplicate strokes");
+        }
+
+        static void CheckForward(Camera camera, RenderTexture target, Texture2D readback, Texture2D video,
+            Texture2D grid, Material mat, Eye left, Eye right, Vector4 projection)
+        {
+            using var forward = new ForwardDepth();
+            Require(forward.Supported,"Forward projection compute kernels unavailable");
+            var eyes = new[] { left,right };
+            var projections = new[] { projection,projection };
+            var source = new StereoFrame { left=left, right=right };
+            var pixels = new Color32[256*72];
+            mat.EnableKeyword("AVTL_FORWARD");
+            foreach (int width in new[] { 1920,960,480 })
+            {
+                if (width*2 != grid.width)
+                    Require(grid.Reinitialize(width*2,width*1088/1920),"Forward grid resize failed");
+                CheckDepthEdges(camera,target,readback,video,grid,mat,left,right,projection,forward);
+                for (int i=0;i<pixels.Length;i++)
+                    pixels[i] = new Color(i%128 >= 64 ? 1 : 0,i%128 < 64 ? 1 : 0,i%256 >= 128 ? 1 : 0);
+                video.SetPixels32(pixels);
+                video.Apply(false);
+                var codes = new byte[grid.width*grid.height];
+                for (int i=0;i<codes.Length;i++) codes[i] = (byte)(i%width >= width/2 ? 64 : 32);
+                grid.LoadRawTextureData(codes);
+                grid.Apply(false);
+                var shift = Vector3.right*.1f;
+                for (int eye=0;eye<2;eye++)
+                    eyes[eye].Bind(mat,eye,eyes[eye],projection,Quaternion.identity,shift,WarpMode.Depth);
+                forward.Project(mat,grid,source,eyes,projections,Quaternion.identity,shift);
+                for (int eye=0;eye<2;eye++)
+                {
+                    camera.transform.position = eyes[eye].position;
+                    camera.Render();
+                    RenderTexture.active = target;
+                    readback.ReadPixels(new Rect(0,0,128,72),0,0,false);
+                    // At x=52 the 1 m and 2 m panels overlap after translation.
+                    var front = readback.GetPixel(52,36);
+                    Require(front.r > .9f && front.g < .1f && Mathf.Abs(front.b-eye) < .1f &&
+                        readback.GetPixel(41,36).g > .9f,$"Forward occlusion, eye {eye}, width {width}");
+                }
+            }
+            // Project an isolated patch from above the centre while translating and turning.
+            for (int i=0;i<pixels.Length;i++) pixels[i] = Color.white;
+            video.SetPixels32(pixels);
+            video.Apply(false);
+            var patch = new byte[grid.width*grid.height];
+            for (int i=0;i<patch.Length;i++)
+                if (Mathf.Abs(i%(grid.width/2)+.5f-grid.width/4f) < 12 &&
+                    Mathf.Abs(i/grid.width+.5f-grid.height/4f) < 9) patch[i] = 64;
+            grid.LoadRawTextureData(patch);
+            grid.Apply(false);
+            var head = Quaternion.Euler(-2,6,3);
+            var center = new Vector3(.045f,.018f,.035f);
+            for (int eye=0;eye<2;eye++)
+                eyes[eye].Bind(mat,eye,eyes[eye],projection,head,center,WarpMode.Depth);
+            forward.Project(mat,grid,source,eyes,projections,head,center);
+            for (int eye=0;eye<2;eye++)
+            {
+                camera.transform.position = eyes[eye].position;
+                camera.Render();
+                RenderTexture.active = target;
+                readback.ReadPixels(new Rect(0,0,128,72),0,0,false);
+                var origin = Eye.Mirror(eyes[eye].position);
+                var world = origin + new Vector3(0,projection.z*.55f,1);
+                var local = Quaternion.Inverse(head)*(world-center) - origin;
+                int x = Mathf.FloorToInt(64 + 160*local.x/local.z);
+                int y = Mathf.FloorToInt(36 + 160*local.y/local.z);
+                if (SystemInfo.graphicsUVStartsAtTop) y = 71-y;
+                Require(readback.GetPixel(x,y).maxColorComponent > .7f &&
+                    readback.GetPixel(64,36).maxColorComponent < .1f,$"Forward 6DoF eye {eye} expected {x},{y}");
+            }
+            // A previous frame's surface must not survive a completely empty depth map.
+            grid.LoadRawTextureData(new byte[grid.width*grid.height]);
+            grid.Apply(false);
+            forward.Project(mat,grid,source,eyes,projections,Quaternion.identity,Vector3.right*.1f);
+            camera.Render();
+            RenderTexture.active = target;
+            readback.ReadPixels(new Rect(0,0,128,72),0,0,false);
+            Require(readback.GetPixel(52,36).maxColorComponent < .01f,"Forward retained stale coverage");
+            mat.DisableKeyword("AVTL_FORWARD");
+            Debug.Log("Forward: stereo edges, nearest surface and stale coverage passed at 100%, 50%, 25%");
+        }
+
+        static void CheckDepthHD(Camera camera, RenderTexture target, Texture2D readback, Texture2D video,
+            Texture2D grid, Material mat, Eye left, Eye right, Vector4 projection)
+        {
+            // A synthetic 2 m background would occlude this 3 m window's trailing edge.
+            var pixels = new Color32[256*72];
+            var codes = new byte[grid.width*grid.height];
+            for (int i=0;i<pixels.Length;i++)
+                pixels[i] = i%128 < 64 ? Color.white : Color.black;
+            for (int i=0;i<codes.Length;i++)
+                if (i%(grid.width/2) < grid.width/4) codes[i] = 21;
+            video.SetPixels32(pixels);
+            video.Apply(false);
+            grid.LoadRawTextureData(codes);
+            grid.Apply(false);
+            mat.SetVector("_DepthLimits",new Vector4(21/64f,21/64f,0,0));
+            var shift = Vector3.right*.16f;
+            left.Bind(mat,0,left,projection,Quaternion.identity,shift,WarpMode.Depth);
+            right.Bind(mat,1,right,projection,Quaternion.identity,shift,WarpMode.Depth);
+            for (int eye=0;eye<2;eye++)
+            {
+                camera.transform.position = eye == 0 ? left.position : right.position;
+                camera.Render();
+                RenderTexture.active = target;
+                readback.ReadPixels(new Rect(0,0,128,72),0,0,false);
+                Require(readback.GetPixel(53,36).r > .9f && readback.GetPixel(58,36).r < .1f,
+                    $"DepthHD eye {eye}: missing depth occluded or duplicated the far window edge");
+            }
+        }
+
+        static void CheckDepthContinuity(Camera camera, Material mat, Eye left, Eye right, Vector4 projection,
+            int gridWidth,int gridHeight)
+        {
+            // A tilted continuous surface becomes steps after inverse depth is
+            // quantized. Render source X as a ramp to detect cracks or folds.
+            const int width = 1920, height = 108;
+            var target = new RenderTexture(width,height,16,RenderTextureFormat.ARGBFloat,RenderTextureReadWrite.Linear);
+            var read = new Texture2D(width,1,TextureFormat.RGBAFloat,false,true);
+            var ramp = new Texture2D(2*width,1,TextureFormat.RGBAFloat,false,true);
+            var grid = new Texture2D(2*gridWidth,gridHeight,TextureFormat.R8,false,true) {filterMode = FilterMode.Point};
+            var previous = camera.targetTexture;
+            var original = mat.mainTexture;
+            try
+            {
+                var colours = new Color[2*width];
+                var codes = new byte[2*gridWidth*gridHeight];
+                for (int i=0;i<colours.Length;i++)
+                    colours[i] = new Color((i%width+.5f)/width,1,0,1);
+                for (int i=0;i<codes.Length;i++)
+                    codes[i] = (byte)Mathf.RoundToInt(40 + 28*(i%gridWidth+.5f)/gridWidth);
+                ramp.SetPixels(colours);
+                ramp.Apply(false);
+                grid.LoadRawTextureData(codes);
+                grid.Apply(false);
+                mat.mainTexture = ramp;
+                mat.SetTexture("_BeamDepth",grid);
+                mat.SetVector("_DepthLimits",new Vector4(68/64f,68/64f,0,0));
+                camera.targetTexture = target;
+                int holes = 0, folds = 0;
+                float largest = 0;
+                foreach (float shift in new[]{-.12f,-.08f,.08f,.12f})
+                {
+                    left.Bind(mat,0,left,projection,Quaternion.identity,Vector3.right*shift,WarpMode.Depth);
+                    right.Bind(mat,1,right,projection,Quaternion.identity,Vector3.right*shift,WarpMode.Depth);
+                    for (int eye=0;eye<2;eye++)
+                    {
+                        camera.transform.position = eye == 0 ? left.position : right.position;
+                        camera.Render();
+                        RenderTexture.active = target;
+                        read.ReadPixels(new Rect(0,54,width,1),0,0,false);
+                        var samples = read.GetRawTextureData<Color>();
+                        for (int x=320;x<width-320;x++)
+                        {
+                            if (samples[x].g < .99f) { holes++; continue; }
+                            if (samples[x-1].g < .99f) continue;
+                            float step = (samples[x].r-samples[x-1].r)*width;
+                            if (step < -.01f) folds++;
+                            largest = Mathf.Max(largest,step);
+                        }
+                    }
+                }
+                Debug.Log($"Depth ramp {gridWidth}x{gridHeight}: {holes} holes, {folds} folds, largest step {largest:F2} px");
+                Require(holes==0 && folds==0 && largest<1.8f,"Fast translation split a continuous surface");
+            }
+            finally
+            {
+                camera.targetTexture = previous;
+                RenderTexture.active = null;
+                mat.mainTexture = original;
+                mat.SetTexture("_BeamDepth",null);
+                foreach (var item in new UnityEngine.Object[]{target,read,ramp,grid})
+                    UnityEngine.Object.DestroyImmediate(item);
+            }
         }
 
         public static void Run()
@@ -649,6 +891,22 @@ namespace Avtl
                 poll.Begin(9,FrameTiming.Normal,IntPtr.Zero,Latest);
                 Require(poll.BeforeRender(9,IntPtr.Zero,Latest) == 0 && reads == 3,
                     "Idle stream replaced an already scheduled frame");
+                Require(poll.Begin(10,FrameTiming.Paced,IntPtr.Zero,Late) == 0 && lateReads == 2,
+                    "Paced mode consumed a frame before the XR callback");
+                Require(poll.BeforeRender(10,IntPtr.Zero,Latest) == 23 && lateReads == 3 && reads == 3 &&
+                    poll.BeforeRender(10,IntPtr.Zero,Latest) == 0 && poll.Current.left.position == left.position,
+                    "Paced render skipped the bounded reader or submitted twice");
+                poll.Begin(11,FrameTiming.Paced,IntPtr.Zero,Empty);
+                Require(poll.BeforeRender(11,IntPtr.Zero,Latest) == 0 && poll.Current.right.position == right.position,
+                    "Paced underrun replaced stereo metadata");
+                poll.Begin(12,FrameTiming.Paced,IntPtr.Zero,Late);
+                Require(poll.BeforeRender(13,IntPtr.Zero,Latest) == 0 && lateReads == 3,
+                    "Paced render used a stale schedule");
+                poll.Begin(14,FrameTiming.Latest,IntPtr.Zero,Late);
+                Require(poll.BeforeRender(14,IntPtr.Zero,Latest) == 25 && reads == 4 && lateReads == 3,
+                    "Pacing defeated the Fast response override");
+                Require(poll.Begin(15,FrameTiming.Normal,IntPtr.Zero,Late) == 23 &&
+                    poll.BeforeRender(15,IntPtr.Zero,Latest) == 0, "Disabling pacing did not restore early acquisition");
                 var shown = new StereoFrame();
                 int held = 0;
                 for (int frame = 0; frame < 120; frame++)
@@ -683,7 +941,71 @@ namespace Avtl
                             }
                     }
                 }
-                Debug.Log($"AVTL TEST: GPU passed 240 eye renders, {held} empty polls, all warp modes");
+                var grid = new Texture2D(1920,544,TextureFormat.R8,false,true) { filterMode = FilterMode.Point };
+                try
+                {
+                    var codes = new byte[grid.width * grid.height];
+                    for (int y=0;y<grid.height;y++)
+                        for (int x=0;x<grid.width;x++)
+                            // One 2 m quadrant is unmeasured: it must use the
+                            // local fallback, not borrow from the opposite eye.
+                            codes[y*grid.width+x] = (byte)((x < grid.width/2) == (y < grid.height/2)
+                                ? 64 : x < grid.width/2 ? 32 : 0);
+                    grid.LoadRawTextureData(codes);
+                    grid.Apply(false);
+                    mat.SetTexture("_BeamDepth",grid);
+                    mat.SetVector("_DepthLimits",new Vector4(1,1,0,0));
+                    for (int i=0;i<pixels.Length;i++)
+                        pixels[i] = new Color(i%128 == 63 || i%128 == 64 ? 1 : 0,i/256 >= 36 ? 1 : 0,0);
+                    test.SetPixels32(pixels);
+                    test.Apply();
+                    foreach (float forward in new[] { -.15f, 0, .15f })
+                    {
+                        var delta = new Vector3(.08f,0,forward);
+                        left.Bind(mat,0,left,projection,Quaternion.identity,delta,WarpMode.Depth);
+                        right.Bind(mat,1,right,projection,Quaternion.identity,delta,WarpMode.Depth);
+                        for (int eye=0;eye<2;eye++)
+                        {
+                            camera.transform.position = eye == 0 ? left.position : right.position;
+                            camera.Render();
+                            RenderTexture.active = target;
+                            readback.ReadPixels(new Rect(0,0,128,72),0,0,false);
+                            foreach (int row in new[] { 16, 55 })
+                            {
+                                // The clip-space triangle bypasses Unity's render-target Y flip.
+                                bool upperSource = readback.GetPixel(64,row).g > .5f;
+                                float z = (eye == 0) == upperSource ? 1 : 2;
+                                float expected = 64 - 160 * delta.x / (z - forward);
+                                float mass = 0, sum = 0;
+                                for (int x=0;x<128;x++)
+                                {
+                                    float value = readback.GetPixel(x,row).r;
+                                    sum += (x+.5f)*value;
+                                    mass += value;
+                                }
+                                Require(mass > .5f && Mathf.Abs(sum/mass-expected) < .7f,
+                                    $"Depth eye {eye} row {row}: expected {expected}, got {sum/mass}");
+                            }
+                        }
+                    }
+                    CheckDepthEdges(camera,target,readback,test,grid,mat,left,right,projection);
+                    foreach (var size in new[] { new Vector2Int(768,218),new Vector2Int(1422,403),new Vector2Int(3840,1088) })
+                    {
+                        Require(grid.Reinitialize(size.x,size.y), "Depth resize failed");
+                        mat.SetTexture("_BeamDepth",grid);
+                        CheckDepthEdges(camera,target,readback,test,grid,mat,left,right,projection);
+                    }
+                    mat.EnableKeyword("AVTL_DEPTH_HD");
+                    CheckDepthEdges(camera,target,readback,test,grid,mat,left,right,projection);
+                    CheckDepthHD(camera,target,readback,test,grid,mat,left,right,projection);
+                    mat.DisableKeyword("AVTL_DEPTH_HD");
+                    Debug.Log("DepthHD: stereo near and far window edges passed");
+                    CheckForward(camera,target,readback,test,grid,mat,left,right,projection);
+                }
+                finally { UnityEngine.Object.DestroyImmediate(grid); }
+                CheckDepthContinuity(camera,mat,left,right,projection,384,218);
+                CheckDepthContinuity(camera,mat,left,right,projection,1920,1088);
+                Debug.Log($"AVTL TEST: GPU passed 433 eye renders, {held} empty polls, all warp modes");
                 screen.SetActive(false);
                 var handTarget = new RenderTexture(512, 288, 16, RenderTextureFormat.ARGB32);
                 var handPixels = new Texture2D(512, 288, TextureFormat.RGB24, false);

@@ -1,9 +1,12 @@
-param([string]$Editor = 'C:\Program Files\Unity\Hub\Editor\6000.3.5f2\Editor', [switch]$Replay)
+param([string]$Editor = 'C:\Program Files\Unity\Hub\Editor\6000.3.5f2\Editor', [switch]$Replay, [switch]$MotionReplay, [switch]$DepthHD, [switch]$ForwardDepth)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = Split-Path $PSScriptRoot
 $apk = "$root\Build\ALVR-Beam.apk"
 if ($Replay) { $apk = "$root\Build\DeviceTests\AVTL-Replay.apk" }
+if ($MotionReplay) { $apk = "$root\Build\DeviceTests\AVTL-Motion.apk" }
+if ($DepthHD) { $apk = "$root\Build\DeviceTests\AVTL-DepthHD.apk" }
+if ($ForwardDepth) { $apk = "$root\Build\DeviceTests\AVTL-Forward.apk" }
 $android = "$Editor\Data\PlaybackEngines\AndroidPlayer"
 $tools = "$android\SDK\build-tools\36.0.0"
 $env:JAVA_HOME = "$android\OpenJDK"

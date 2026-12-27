@@ -23,6 +23,7 @@ public sealed class Host : IDisposable
     private readonly bool direct;
     public bool BeamLive => beamLive;
     internal volatile int DirectAdapter;
+    internal volatile bool DirectPacing;
     private sealed record VideoReply(string Status, long ReceivedAt);
     private volatile VideoReply video = new(VideoProbe.Waiting,0);
     private string server = Guid.NewGuid().ToString("N");
@@ -209,9 +210,13 @@ public sealed class Host : IDisposable
             case "Session":
                 var session = evt.GetProperty("data");
                 if (session.TryGetProperty("session_settings",out var settings) &&
-                    settings.TryGetProperty("video",out var videoSettings) &&
-                    videoSettings.TryGetProperty("adapter_index",out var adapter))
-                    DirectAdapter = adapter.GetInt32();
+                    settings.TryGetProperty("video",out var videoSettings))
+                {
+                    if (videoSettings.TryGetProperty("adapter_index",out var adapter))
+                        DirectAdapter = adapter.GetInt32();
+                    if (direct && videoSettings.TryGetProperty("enforce_server_frame_pacing",out var pacing))
+                        DirectPacing = pacing.ValueKind == JsonValueKind.True;
+                }
                 var clients = session.GetProperty("client_connections");
                 var list = clients.EnumerateObject().Select(c => new Client(c.Name,
                     c.Value.GetProperty("current_ip").GetString(), c.Value.GetProperty("trusted").GetBoolean(),

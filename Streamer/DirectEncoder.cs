@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 
 namespace Avtl;
 
@@ -116,14 +117,37 @@ internal sealed record DirectGpu(int Index,int Vendor,string Name)
     }
 }
 
+internal sealed record DirectEncoderSettings(string Backend = "auto", int Preset = 1, int SpatialAQ = 0)
+{
+    internal static DirectEncoderSettings Load(string file)
+    {
+        try
+        {
+            if (File.Exists(file))
+            {
+                var settings = JsonSerializer.Deserialize<DirectEncoderSettings>(File.ReadAllText(file));
+                if (settings is { Backend: "auto" or "native" or "h264_mf" or "h264_nvenc" or "libx264",
+                                  Preset: >= 1 and <= 7, SpatialAQ: >= 0 and <= 15 })
+                    return settings;
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException) { }
+        return new();
+    }
+}
+
 // The driver returns one complete access unit per call, including when the producer pauses.
 internal sealed class DirectNvenc : IDisposable
 {
     private const string Lib = "beam_nvenc";
     [DllImport(Lib)] private static extern nint beam_open(int width,int height,int fps,int mbps,int ordinal);
+    [DllImport(Lib)] private static extern nint beam_open_configured(int width,int height,int fps,int mbps,
+        int ordinal,int preset,int spatialAQ);
     [DllImport(Lib)] private static extern int beam_rate(nint handle,int bps,int fps);
     [DllImport(Lib)] private static extern nint beam_share(nint handle);
     [DllImport(Lib)] private static extern int beam_receive(nint handle,long stamp);
+    [DllImport(Lib)] private static extern int beam_capture_depth_v2(nint handle,int width,int height);
+    [DllImport(Lib)] private static extern int beam_read_depth(nint handle,[Out] byte[] bytes,int size);
     [DllImport(Lib)] private static extern void beam_close(nint handle);
     [DllImport(Lib)] private static extern int beam_encode(nint handle,byte[]? image,int size,int idr,
         [Out] byte[] packet,int capacity);
@@ -132,11 +156,13 @@ internal sealed class DirectNvenc : IDisposable
 
     private DirectNvenc(nint handle) => this.handle = handle;
 
-    internal static DirectNvenc? TryOpen(int width,int height,int fps,int mbps = 30,int ordinal = -1)
+    internal static DirectNvenc? TryOpen(int width,int height,int fps,int mbps = 30,int ordinal = -1,
+        int preset = 1,int spatialAQ = 0)
     {
         try
         {
-            nint handle = beam_open(width,height,fps,mbps,ordinal);
+            nint handle = preset == 1 && spatialAQ == 0 ? beam_open(width,height,fps,mbps,ordinal) :
+                beam_open_configured(width,height,fps,mbps,ordinal,preset,spatialAQ);
             return handle == 0 ? null : new DirectNvenc(handle);
         }
         catch (Exception e) when (e is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
@@ -147,6 +173,8 @@ internal sealed class DirectNvenc : IDisposable
 
     internal nint Share() => beam_share(handle);
     internal bool Receive(long stamp) => beam_receive(handle,stamp) == 1;
+    internal bool CaptureDepth(int width,int height) => beam_capture_depth_v2(handle,width,height) == 1;
+    internal bool ReadDepth(byte[] bytes) => beam_read_depth(handle,bytes,bytes.Length) == 1;
     internal bool SetRate(int bps,int fps) => beam_rate(handle,bps,fps) == 1;
 
     internal void Submit(long stamp,byte[]? image,bool keyframe,Action<long,byte[],bool,byte[]?> output)
@@ -175,6 +203,28 @@ internal sealed class DirectNvenc : IDisposable
 
 internal sealed class DirectEncoder : IDisposable
 {
+    // A pipe encoder cannot be reconfigured in place. Drain the old stream
+    // before the next IDR so queued stamps and their depth remain paired.
+    internal sealed class FixedRate(string executable,int width,int height,int fps,string encoder,
+        Action<long,byte[],bool,byte[]?> output,int adapter) : IDisposable
+    {
+        private DirectEncoder? current;
+        private int bitrate;
+
+        public void Submit(long stamp,byte[] rgba,CancellationToken token,int bps)
+        {
+            if (current == null || bitrate != bps)
+            {
+                current?.Dispose();
+                current = new DirectEncoder(executable,width,height,fps,encoder,output,bps,adapter);
+                bitrate = bps;
+            }
+            current.Submit(stamp,rgba,token);
+        }
+
+        public void Dispose() => current?.Dispose();
+    }
+
     private readonly Process process;
     private readonly ConcurrentQueue<long> stamps = new();
     private readonly SemaphoreSlim slots = new(6,6);
@@ -211,12 +261,12 @@ internal sealed class DirectEncoder : IDisposable
     }
 
     public DirectEncoder(string executable, int width, int height, int fps, string encoder,
-        Action<long,byte[],bool,byte[]?> output,int mbps = 30,int adapter = -1)
+        Action<long,byte[],bool,byte[]?> output,int bps = 30_000_000,int adapter = -1)
     {
         var (device,filter,codec) = Options(encoder,adapter);
         var info = new ProcessStartInfo(executable,
             $"-nostdin -loglevel error {device} -probesize 32 -analyzeduration 0 -filter_threads 2 -f rawvideo -pixel_format rgba -video_size {width}x{height} -framerate {fps} " +
-            $"-i pipe:0 -an -vf {filter} -c:v {codec} -bf 0 -g {Math.Max(1,fps/2)} -b:v {mbps}M " +
+            $"-i pipe:0 -an -vf {filter} -c:v {codec} -bf 0 -g {Math.Max(1,fps/2)} -b:v {bps} " +
             "-bsf:v h264_metadata=aud=insert -flush_packets 1 -f h264 pipe:1") {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
             RedirectStandardOutput = true, RedirectStandardError = true

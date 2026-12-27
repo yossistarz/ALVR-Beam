@@ -1,0 +1,57 @@
+#pragma kernel Clear
+#pragma kernel Project
+
+Texture2D<float> _SourceDepth;
+RWStructuredBuffer<uint> _Winners;
+int _Width, _Height;
+float4 _SourceFov0, _SourceFov1, _TargetFov0, _TargetFov1;
+float4x4 _ToCurrent0, _ToCurrent1;
+
+[numthreads(8,8,1)]
+void Clear(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x < 2u*(uint)_Width && id.y < (uint)_Height)
+        _Winners[id.y*(2u*(uint)_Width)+id.x] = 0;
+}
+
+[numthreads(8,8,1)]
+void Project(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= 2u*(uint)_Width || id.y >= (uint)_Height) return;
+    uint code = (uint)round(_SourceDepth.Load(int3(id.xy,0))*255);
+    if (code == 0) return;
+    bool right = id.x >= (uint)_Width;
+    uint baseX = right ? _Width : 0;
+    float2 dims = float2(_Width,_Height);
+    float2 uv = (float2(id.x-baseX,id.y)+.5)/dims;
+    uv.y = 1-uv.y;
+    float4 src = right ? _SourceFov1 : _SourceFov0;
+    float4 dst = right ? _TargetFov1 : _TargetFov0;
+    // Homogeneous point (X/Z,Y/Z,1,1/Z): project the old eye into the current one.
+    float4 source = float4(lerp(src.xw,src.yz,uv),1,code/64.0);
+    float3 p = right ? mul(_ToCurrent1,source).xyz : mul(_ToCurrent0,source).xyz;
+    if (p.z <= .0001) return;
+    float2 target = (p.xy/p.z-dst.xw)/(dst.yz-dst.xw);
+    if (any(target < 0) || any(target >= 1)) return;
+    float2 pixel = target*dims;
+    int2 cell = (int2)pixel;
+    if (cell.x >= _Width || cell.y >= _Height) return;
+    // Upper bits order by current-eye inverse Z. Preserve original Z for subpixel colour sampling.
+    uint key = (uint)min(16777215.0,round(code*4096.0/p.z));
+    uint value = (key<<8)|code;
+    int stride = 2*_Width;
+    int index = cell.y*stride + (int)baseX + cell.x;
+    InterlockedMax(_Winners[index],value);
+    // The source includes a guard band. A projected texel can cover two destination
+    // centres on either axis, even with no translation. Resolve both before the Z test ends.
+    // Include ties at texel boundaries despite projection roundoff.
+    float2 radius = clamp(.5*(src.yz-src.xw)/(dst.yz-dst.xw)/p.z + 1.0/128,.5,1);
+    float2 f = frac(pixel);
+    int dx = f.x < radius.x-.5 ? -1 : f.x > 1.5-radius.x ? 1 : 0;
+    int dy = f.y < radius.y-.5 ? -1 : f.y > 1.5-radius.y ? 1 : 0;
+    if (cell.x+dx < 0 || cell.x+dx >= _Width) dx = 0;
+    if (cell.y+dy < 0 || cell.y+dy >= _Height) dy = 0;
+    if (dx != 0) InterlockedMax(_Winners[index+dx],value);
+    if (dy != 0) InterlockedMax(_Winners[index+dy*stride],value);
+    if (dx != 0 && dy != 0) InterlockedMax(_Winners[index+dy*stride+dx],value);
+}

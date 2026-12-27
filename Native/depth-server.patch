@@ -1,0 +1,289 @@
+diff --git a/alvr/events/src/lib.rs b/alvr/events/src/lib.rs
+index acc8659..a0d6783 100644
+--- a/alvr/events/src/lib.rs
++++ b/alvr/events/src/lib.rs
+@@ -10,6 +10,12 @@ pub struct StatisticsSummary {
+     pub video_packets_per_sec: usize,
+     pub video_mbytes_total: usize,
+     pub video_mbits_per_sec: f32,
++    #[serde(default)]
++    pub beam_video_mbps: Option<[f32; 2]>,
++    #[serde(default)]
++    pub beam_depth_size: [u16; 2],
++    #[serde(default)]
++    pub beam_gpu_us: Option<[u32; 5]>,
+     pub total_latency_ms: f32,
+     pub network_latency_ms: f32,
+     pub encode_latency_ms: f32,
+diff --git a/alvr/server_core/src/connection.rs b/alvr/server_core/src/connection.rs
+index 3144dfe..b68eaa2 100644
+--- a/alvr/server_core/src/connection.rs
++++ b/alvr/server_core/src/connection.rs
+@@ -50,6 +50,8 @@ const MAX_UNREAD_PACKETS: usize = 10; // Applies per stream
+ pub struct VideoPacket {
+     pub header: VideoPacketHeader,
+     pub payload: Vec<u8>,
++    pub depth_bytes: usize,
++    pub depth_size: [u16; 2],
+ }
+
+ fn align32(value: f32) -> u32 {
+@@ -866,14 +868,16 @@ fn connection_pipeline(
+
+     let (video_channel_sender, video_channel_receiver) =
+         std::sync::mpsc::sync_channel(initial_settings.connection.max_queued_server_video_frames);
++    crate::set_depth_request(false);
+     *ctx.video_channel_sender.lock() = Some(video_channel_sender);
+     *ctx.haptics_sender.lock() = Some(haptics_sender);
+
+     let video_send_thread = thread::spawn({
++        let ctx = Arc::clone(&ctx);
+         let client_hostname = client_hostname.clone();
+         move || {
+             while is_streaming(&client_hostname) {
+-                let VideoPacket { header, payload } =
++                let VideoPacket { header, payload, depth_bytes, depth_size } =
+                     match video_channel_receiver.recv_timeout(STREAMING_RECV_TIMEOUT) {
+                         Ok(packet) => packet,
+                         Err(RecvTimeoutError::Timeout) => continue,
+@@ -885,7 +889,11 @@ fn connection_pipeline(
+                 buffer
+                     .get_range_mut(0, payload.len())
+                     .copy_from_slice(&payload);
+-                video_sender.send(buffer).ok();
++                if video_sender.send(buffer).is_ok() {
++                    if let Some(stats) = &mut *ctx.statistics_manager.write() {
++                        stats.report_video_sent(payload.len(), depth_bytes, depth_size);
++                    }
++                }
+             }
+         }
+     });
+@@ -1303,6 +1311,17 @@ fn connection_pipeline(
+                     ClientControlPacket::Log { level, message } => {
+                         info!("Client {client_hostname}: [{level:?}] {message}")
+                     }
++                    ClientControlPacket::ReservedBuffer(bytes) => {
++                        if bytes == crate::beam_depth::ON {
++                            crate::set_depth_request(true);
++                        } else if bytes == crate::beam_depth::OFF {
++                            crate::set_depth_request(false);
++                        } else if let Some(sample) = crate::beam_depth::gpu_sample(&bytes) {
++                            if let Some(stats) = &mut *ctx.statistics_manager.write() {
++                                stats.report_beam_gpu(sample);
++                            }
++                        }
++                    }
+                     ClientControlPacket::Reserved(json_string) => {
+                         let reserved: ReservedClientControlPacket =
+                             match serde_json::from_str(&json_string) {
+@@ -1423,6 +1442,7 @@ fn connection_pipeline(
+     dbg_connection!("connection_pipeline: Begin connection shutdown");
+
+     // This requests shutdown from threads
++    crate::set_depth_request(false);
+     *ctx.video_channel_sender.lock() = None;
+     *ctx.haptics_sender.lock() = None;
+
+diff --git a/alvr/server_core/src/lib.rs b/alvr/server_core/src/lib.rs
+index a102320..632b038 100644
+--- a/alvr/server_core/src/lib.rs
++++ b/alvr/server_core/src/lib.rs
+@@ -1,4 +1,5 @@
+ mod bitrate;
++mod beam_depth;
+ mod c_api;
+ mod connection;
+ mod hand_gestures;
+@@ -15,6 +16,43 @@ pub use logging_backend::init_logging;
+ pub use tracking::HandType;
+
+ use crate::connection::VideoPacket;
++static DEPTH: Lazy<Mutex<beam_depth::Frames>> = Lazy::new(Default::default);
++static DEPTH_BUDGET: Lazy<Mutex<beam_depth::Budget>> = Lazy::new(Default::default);
++static DEPTH_REQUEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++fn set_depth_request(enabled: bool) {
++    DEPTH_REQUEST.store(enabled, std::sync::atomic::Ordering::Release);
++    if !enabled {
++        *DEPTH.lock() = Default::default();
++        *DEPTH_BUDGET.lock() = Default::default();
++    }
++}
++
++#[no_mangle]
++pub extern "C" fn beam_depth_enabled() -> bool {
++    DEPTH_REQUEST.load(std::sync::atomic::Ordering::Acquire)
++}
++
++#[no_mangle]
++pub extern "C" fn beam_depth_percent() -> u32 {
++    let manager = SESSION_MANAGER.read();
++    let video = &manager.settings().video;
++    DEPTH_BUDGET.lock().percent(
++        video.depth_resolution_percent,
++        video.depth_bitrate_mbps,
++        manager.session().openvr_config.refresh_rate as f32,
++    )
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn beam_store_depth_v2(stamp: u64, data: *const u8, size: usize, width: u16, height: u16) {
++    let grid = if beam_depth::size(width,height) == Some(size) && !data.is_null() {
++        Some(beam_depth::Grid {width,height,pixels:std::slice::from_raw_parts(data, size).to_vec()})
++    } else {
++        None
++    };
++    DEPTH.lock().put(stamp, grid);
++}
+ use alvr_common::{
+     dbg_server_core, error,
+     glam::Vec2,
+@@ -181,6 +219,7 @@ pub struct ServerCoreContext {
+ impl ServerCoreContext {
+     pub fn new() -> (Self, mpsc::Receiver<ServerCoreEvent>) {
+         dbg_server_core!("Creating");
++        set_depth_request(false);
+
+         if SESSION_MANAGER
+             .read()
+@@ -362,6 +401,29 @@ impl ServerCoreContext {
+
+     pub fn send_video_nal(&self, target_timestamp: Duration, nal_buffer: Vec<u8>, is_idr: bool) {
+         dbg_server_core!("send_video_nal");
++        let depth = if beam_depth_enabled() {
++            DEPTH.lock().take(target_timestamp.as_nanos() as u64)
++        } else {
++            None
++        };
++        let mut depth_bytes = 0;
++        let mut depth_size = [0; 2];
++        let nal_buffer = match depth {
++            Some(grid) => {
++                let colour = nal_buffer.len();
++                let packet = beam_depth::insert(nal_buffer, &grid);
++                let extra = packet.len() - colour;
++                if extra > 0 {
++                    depth_bytes = extra;
++                    depth_size = [grid.width, grid.height];
++                    DEPTH_BUDGET.lock().observe(extra);
++                } else if grid.pixels.iter().any(|&v| v != 0) {
++                    DEPTH_BUDGET.lock().observe(512 * 1024);
++                }
++                packet
++            }
++            None => nal_buffer,
++        };
+
+         // start in the corrupts state, the client didn't receive the initial IDR yet.
+         static STREAM_CORRUPTED: AtomicBool = AtomicBool::new(true);
+@@ -421,6 +483,8 @@ impl ServerCoreContext {
+                             is_idr
+                         },
+                         payload: nal_buffer,
++                        depth_bytes,
++                        depth_size,
+                     }),
+                     Err(TrySendError::Full(_))
+                 ) {
+diff --git a/alvr/server_core/src/statistics.rs b/alvr/server_core/src/statistics.rs
+index b67bfaf..e3684d6 100644
+--- a/alvr/server_core/src/statistics.rs
++++ b/alvr/server_core/src/statistics.rs
+@@ -50,6 +50,9 @@ pub struct StatisticsManager {
+     video_packets_partial_sum: usize,
+     video_bytes_total: usize,
+     video_bytes_partial_sum: usize,
++    sent_bytes: [usize; 2],
++    sent_depth_size: [u16; 2],
++    gpu_sample: Option<(Instant, [u32; 5])>,
+     packets_lost_total: usize,
+     packets_lost_partial_sum: usize,
+     battery_gauges: HashMap<u64, BatteryData>,
+@@ -77,6 +80,9 @@ impl StatisticsManager {
+             video_packets_partial_sum: 0,
+             video_bytes_total: 0,
+             video_bytes_partial_sum: 0,
++            sent_bytes: [0; 2],
++            sent_depth_size: [0; 2],
++            gpu_sample: None,
+             packets_lost_total: 0,
+             packets_lost_partial_sum: 0,
+             battery_gauges: HashMap::new(),
+@@ -137,6 +143,16 @@ impl StatisticsManager {
+         }
+     }
+
++    pub fn report_video_sent(&mut self, bytes: usize, depth: usize, size: [u16; 2]) {
++        self.sent_bytes[0] += bytes - depth;
++        self.sent_bytes[1] += depth;
++        self.sent_depth_size = size;
++    }
++
++    pub fn report_beam_gpu(&mut self, sample: [u32; 5]) {
++        self.gpu_sample = Some((Instant::now(), sample));
++    }
++
+     // returns encoding interval
+     pub fn report_frame_encoded(
+         &mut self,
+@@ -228,11 +244,18 @@ impl StatisticsManager {
+                 1.0 / Duration::max(self.last_frame_present_interval, EPS_INTERVAL).as_secs_f32();
+
+             if self.last_full_report_instant + FULL_REPORT_INTERVAL < Instant::now() {
+-                self.last_full_report_instant += FULL_REPORT_INTERVAL;
+-
+-                let interval_secs = FULL_REPORT_INTERVAL.as_secs_f32();
++                let now = Instant::now();
++                let interval_secs = (now - self.last_full_report_instant).as_secs_f32();
++                self.last_full_report_instant = now;
++                let rates = self.sent_bytes.map(|n| n as f32 * 8. / 1e6 / interval_secs);
++                self.sent_bytes = [0; 2];
+
+                 alvr_events::send_event(EventType::StatisticsSummary(StatisticsSummary {
++                    beam_video_mbps: Some(rates),
++                    beam_depth_size: std::mem::take(&mut self.sent_depth_size),
++                    beam_gpu_us: self.gpu_sample
++                        .filter(|(stamp, _)| stamp.elapsed() < Duration::from_secs(3))
++                        .map(|(_, sample)| sample),
+                     video_packets_total: self.video_packets_total,
+                     video_packets_per_sec: (self.video_packets_partial_sum as f32 / interval_secs)
+                         as _,
+diff --git a/alvr/session/src/settings.rs b/alvr/session/src/settings.rs
+index 154ddb8..ecf0543 100644
+--- a/alvr/session/src/settings.rs
++++ b/alvr/session/src/settings.rs
+@@ -728,6 +728,7 @@ pub struct VideoConfig {
+     #[schema(flag = "real-time")]
+     pub passthrough: Switch<PassthroughMode>,
+
++    #[schema(strings(display_name = "Image bitrate", help = "Target for the colour encoder only. Depth is budgeted separately."))]
+     pub bitrate: BitrateConfig,
+
+     #[schema(strings(
+@@ -766,6 +767,16 @@ If you want to reduce the amount of pixelation on the edges, increase the center
+     #[schema(flag = "real-time")]
+     pub enforce_server_frame_pacing: bool,
+
++    #[schema(strings(display_name = "Depth resolution", help = "Percentage of video width and height per eye. Higher values preserve finer edges but use more bandwidth and GPU time."))]
++    #[schema(gui(slider(min = 5, max = 100, step = 1)), suffix = "%")]
++    #[schema(flag = "real-time")]
++    pub depth_resolution_percent: u32,
++
++    #[schema(strings(display_name = "Depth bitrate", help = "Separate target for compressed stereo depth. Does not reduce the image target."))]
++    #[schema(gui(slider(min = 0.1, max = 100.0, step = 0.1)), suffix = "Mbps")]
++    #[schema(flag = "real-time")]
++    pub depth_bitrate_mbps: f32,
++
+     #[schema(flag = "steamvr-restart")]
+     pub encoder_config: EncoderConfig,
+
+@@ -1671,6 +1682,8 @@ pub fn session_settings_default() -> SettingsDefault {
+             max_buffering_frames: 2.0,
+             buffering_history_weight: 0.90,
+             enforce_server_frame_pacing: true,
++            depth_resolution_percent: 100,
++            depth_bitrate_mbps: 5.0,
+             bitrate: BitrateConfigDefault {
+                 gui_collapsed: false,
+                 mode: BitrateModeDefault {

@@ -5,6 +5,7 @@
 #include <wrl/client.h>
 #include <memory>
 #include "nvEncodeAPI.h"
+#include "DepthCapture.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -47,6 +48,7 @@ extern "C" __declspec(dllexport) int beam_adapter(UINT rank, UINT *vendor, WCHAR
 
 namespace {
 struct Encoder {
+    BeamDepthCapture depth;
     HMODULE library = LoadLibraryExW(L"nvEncodeAPI64.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
@@ -69,8 +71,13 @@ struct Encoder {
         if (library) FreeLibrary(library);
     }
 
-    bool open(unsigned w, unsigned h, unsigned fps, unsigned mbps, int ordinal) {
+    bool open(unsigned w, unsigned h, unsigned fps, unsigned mbps, int ordinal,
+              unsigned quality, unsigned aqStrength) {
         if (!library || !w || !h || !fps || w > 3840 || h > 2160) return false;
+        static const GUID presets[] = {NV_ENC_PRESET_P1_GUID, NV_ENC_PRESET_P2_GUID,
+            NV_ENC_PRESET_P3_GUID, NV_ENC_PRESET_P4_GUID, NV_ENC_PRESET_P5_GUID,
+            NV_ENC_PRESET_P6_GUID, NV_ENC_PRESET_P7_GUID};
+        if (quality < 1 || quality > 7 || aqStrength > 15) return false;
         width = w;
         height = h;
         auto create = reinterpret_cast<decltype(&NvEncodeAPICreateInstance)>(
@@ -100,7 +107,7 @@ struct Encoder {
 
         init.version = NV_ENC_INITIALIZE_PARAMS_VER;
         init.encodeGUID = NV_ENC_CODEC_H264_GUID;
-        init.presetGUID = NV_ENC_PRESET_P1_GUID;
+        init.presetGUID = presets[quality-1];
         init.tuningInfo = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
         init.encodeWidth = init.darWidth = w;
         init.encodeHeight = init.darHeight = h;
@@ -126,6 +133,8 @@ struct Encoder {
         rc.vbvInitialDelay = rc.vbvBufferSize = rc.averageBitRate / fps;
         rc.enableLookahead = 0;
         rc.zeroReorderDelay = 1;
+        rc.enableAQ = aqStrength != 0;
+        rc.aqStrength = aqStrength;
         if (api.nvEncInitializeEncoder(session, &init)) return false;
         NV_ENC_CREATE_INPUT_BUFFER in{};
         in.version = NV_ENC_CREATE_INPUT_BUFFER_VER;
@@ -143,9 +152,15 @@ struct Encoder {
 };
 }
 
-extern "C" __declspec(dllexport) Encoder *beam_open(unsigned width, unsigned height, unsigned fps, unsigned mbps, int ordinal) {
+extern "C" __declspec(dllexport) Encoder *beam_open_configured(unsigned width, unsigned height,
+        unsigned fps, unsigned mbps, int ordinal, unsigned quality, unsigned aqStrength) {
     std::unique_ptr<Encoder> enc(new (std::nothrow) Encoder());
-    return enc && mbps >= 5 && mbps <= 200 && enc->open(width, height, fps, mbps, ordinal) ? enc.release() : nullptr;
+    return enc && mbps >= 5 && mbps <= 200 && enc->open(width,height,fps,mbps,ordinal,quality,aqStrength)
+        ? enc.release() : nullptr;
+}
+
+extern "C" __declspec(dllexport) Encoder *beam_open(unsigned width, unsigned height, unsigned fps, unsigned mbps, int ordinal) {
+    return beam_open_configured(width,height,fps,mbps,ordinal,1,0);
 }
 
 extern "C" __declspec(dllexport) int beam_rate(Encoder *enc, unsigned bps, unsigned fps) {
@@ -198,6 +213,22 @@ extern "C" __declspec(dllexport) int beam_receive(Encoder *enc, uint64_t stamp) 
     if (!stamp || !enc->registered || enc->gate->AcquireSync(stamp, 2) != S_OK) return 0;
     enc->context->CopyResource(enc->local.Get(), enc->shared.Get());
     return enc->gate->ReleaseSync(0) == S_OK;
+}
+
+extern "C" __declspec(dllexport) int beam_capture_depth_v2(Encoder *enc, unsigned width, unsigned height) {
+    BeamDepthCapture::Eye eyes[] = {
+        {enc->local.Get(),{0,0,.5f,1},{0,0,0,1}},
+        {enc->local.Get(),{.5f,0,1,1},{0,0,0,1}}
+    };
+    if (!enc->depth.capture(enc->device.Get(),enc->context.Get(),eyes,width,height)) return 0;
+    // NVENC can finish without flushing D3D11's compute/copy batch. Submit
+    // that batch now so the tiny readback runs in parallel with encoding.
+    enc->context->Flush();
+    return 1;
+}
+
+extern "C" __declspec(dllexport) int beam_read_depth(Encoder *enc, uint8_t* dst, int size) {
+    return size > 0 && enc->depth.read(enc->context.Get(),dst,static_cast<unsigned>(size),0);
 }
 
 static int encode(Encoder *enc, NV_ENC_INPUT_PTR input, unsigned pitch,

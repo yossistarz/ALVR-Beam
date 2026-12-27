@@ -62,6 +62,8 @@ namespace Avtl
         }
 
         public WarpMode EffectiveWarp(WarpMode requested) =>
-            requested == WarpMode.Focus && !measured && strength == 0 ? WarpMode.Rotation : requested;
+            (requested == WarpMode.XrealPlane && !measured) ||
+            (requested == WarpMode.Focus || requested == WarpMode.Depth) && !measured && strength == 0
+                ? WarpMode.Rotation : requested;
     }
 }

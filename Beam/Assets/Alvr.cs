@@ -34,6 +34,13 @@ namespace Avtl
                 (m.m12 + 1) / m.m11, (m.m12 - 1) / m.m11);
         }
 
+        public Vector4 Tangents()
+        {
+            var fov = angles;
+            for (int n = 0; n < 4; n++) fov[n] = Mathf.Tan(fov[n]);
+            return fov;
+        }
+
         public void Bind(Material material, int eye, Eye calibration, Vector4 projection, Quaternion head,
             Vector3 center, WarpMode warp)
         {
@@ -43,12 +50,18 @@ namespace Avtl
             var currentEye = center + head * Mirror(calibration.position);
             var shift = inverse * (currentEye - Mirror(position));
             // Do not warp between unrelated tracking origins during recentering.
-            if (warp != WarpMode.Focus || shift.sqrMagnitude > .25f * .25f) shift = Vector3.zero;
-            Vector4 fov = angles;
-            for (int n = 0; n < 4; n++) fov[n] = Mathf.Tan(fov[n]);
+            bool validShift = shift.sqrMagnitude <= .25f * .25f;
+            if (!validShift || (warp != WarpMode.Focus && warp != WarpMode.Depth)) shift = Vector3.zero;
+            Vector4 fov = Tangents();
             material.SetVector(eye == 0 ? "_EncodedLeft" : "_EncodedRight", fov);
             material.SetVector(eye == 0 ? "_DisplayLeft" : "_DisplayRight", projection);
-            material.SetMatrix(eye == 0 ? "_DeltaLeft" : "_DeltaRight", Reprojection(delta, shift, 2f));
+            bool depth = warp == WarpMode.Depth && validShift;
+            // For a source point at Z, translate the rotated UV by (bias - uv * dz) / Z.
+            var bias = depth ? new Vector4((shift.x - fov.x * shift.z) / (fov.y - fov.x),
+                (shift.y - fov.w * shift.z) / (fov.z - fov.w),shift.z,1) : Vector4.zero;
+            material.SetVector(eye == 0 ? "_DepthLeft" : "_DepthRight",bias);
+            material.SetMatrix(eye == 0 ? "_DeltaLeft" : "_DeltaRight",
+                Reprojection(delta,depth ? Vector3.zero : shift,2f));
         }
     }
 
@@ -69,20 +82,23 @@ namespace Avtl
         }
     }
 
-    public enum FrameTiming { Normal, Retry, Latest }
+    public enum FrameTiming { Normal, Retry, Latest, Paced }
 
     // Keep scheduling state separate from the fixed native StereoFrame ABI.
     public sealed class FramePoll
     {
         int scheduledAt = -1;
+        StereoFrame.Read pacedRead;
         public int LateChecks { get; private set; }
         public int LateFrames { get; private set; }
         public StereoFrame Current;
 
         public int Begin(int tick, FrameTiming timing, IntPtr texture, StereoFrame.Read read)
         {
-            // At motion onset bypass the burst buffer and latch the newest image before render.
-            if (timing == FrameTiming.Latest)
+            // Use the XR render callback as the clock. Keep a fresh second image
+            // for the next refresh, except when Fast response requests the newest.
+            pacedRead = timing == FrameTiming.Paced ? read : null;
+            if (timing == FrameTiming.Latest || timing == FrameTiming.Paced)
             {
                 scheduledAt = tick;
                 return 0;
@@ -97,7 +113,7 @@ namespace Avtl
             if (scheduledAt != tick) return 0;
             scheduledAt = -1;
             LateChecks++;
-            int ticket = Current.Acquire(texture, read);
+            int ticket = Current.Acquire(texture, pacedRead ?? read);
             if (ticket > 0) LateFrames++;
             return ticket;
         }
@@ -110,6 +126,13 @@ namespace Avtl
         [DllImport(Bridge)] static extern int avtl_poll(out int w, out int h);
         [DllImport(Bridge)] static extern int avtl_acquire(IntPtr target, out StereoFrame frame);
         [DllImport(Bridge)] static extern int avtl_try_acquire(IntPtr target, out StereoFrame frame);
+#if AVTL_FORWARD
+        [DllImport(Bridge)] static extern int avtl_prepare_forward_depth(int ticket, out int eyeWidth, out int rows);
+#else
+        [DllImport(Bridge)] static extern int avtl_prepare_depth(int ticket, out int eyeWidth, out int rows, out int limits);
+#endif
+        [DllImport(Bridge)] static extern int avtl_set_depth_target(int ticket, IntPtr texture);
+        [DllImport(Bridge)] static extern float avtl_focus_distance(int ticket);
         [DllImport(Bridge)] static extern IntPtr avtl_renderer();
         [DllImport(Bridge)] static extern void avtl_stop_decoder();
         [DllImport(Bridge)] static extern void avtl_track(ref DevicePose pose, ref Vector3 velocity, ref Vector3 angular,
@@ -117,6 +140,8 @@ namespace Avtl
         [DllImport(Core)] static extern void alvr_send_view_params([In] Eye[] views);
         [DllImport(Core)] static extern void avtl_select_host(uint address);
         [DllImport(Core)] static extern float avtl_head_prediction_seconds();
+        [DllImport(Core)] [return: MarshalAs(UnmanagedType.I1)]
+        static extern bool avtl_request_depth([MarshalAs(UnmanagedType.I1)] bool enabled);
         [DllImport(Core)] static extern void avtl_mute([MarshalAs(UnmanagedType.I1)] bool muted);
         [DllImport(Core)] static extern int avtl_microphone_state();
         [DllImport(Core)] static extern void avtl_microphone(int device);
@@ -137,6 +162,19 @@ namespace Avtl
         public int LateFrames => frames.LateFrames;
         public readonly string Hostname;
         public RenderTexture Video { get; private set; }
+        Texture2D depth;
+        IntPtr depthTarget;
+        public bool HasDepth { get; private set; }
+        public Texture2D Depth => HasDepth ? depth : null;
+        public Vector4 DepthLimits { get; private set; }
+        bool requestedDepth, planeOnly;
+        public float FocusMetres { get; private set; }
+        public void RequestDepth(bool enabled, bool plane = false)
+        {
+            if (planeOnly != plane) FocusMetres = 0;
+            planeOnly = plane;
+            if (requestedDepth != enabled && avtl_request_depth(enabled)) requestedDepth = enabled;
+        }
         public string Message { get; private set; }
         public bool Running { get; private set; }
         public float HeadPredictionSeconds => Running ? avtl_head_prediction_seconds() : 0;
@@ -149,6 +187,9 @@ namespace Avtl
             if (Running) avtl_microphone(device);
         }
         public float LastFrame { get; private set; }
+#if AVTL_MOTION
+        public int VideoTicket { get; private set; }
+#endif
         IntPtr texture;
 
         public Alvr(Eye[] eyes, int width, int height, float hz)
@@ -239,7 +280,31 @@ namespace Avtl
         {
             if (ticket > 0)
             {
+                int eyeWidth = 0, rows = 0;
+                FocusMetres = requestedDepth && planeOnly ? avtl_focus_distance(ticket) : 0;
+#if AVTL_FORWARD
+                HasDepth = requestedDepth && !planeOnly && avtl_prepare_forward_depth(ticket,out eyeWidth,out rows) != 0;
+#else
+                int limits = 0;
+                HasDepth = requestedDepth && !planeOnly && avtl_prepare_depth(ticket,out eyeWidth,out rows,out limits) != 0;
+                if (HasDepth) DepthLimits = new Vector4((limits & 255)/64f,(limits >> 8)/64f,0,0);
+#endif
+                if (HasDepth)
+                {
+                    if (depth == null || depth.width != 2*eyeWidth || depth.height != rows)
+                    {
+                        if (depth != null) UnityEngine.Object.Destroy(depth);
+                        depth = new Texture2D(2*eyeWidth,rows,TextureFormat.R8,false,true)
+                            { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+                        depth.Apply(false,true);
+                        depthTarget = depth.GetNativeTexturePtr();
+                    }
+                    HasDepth = avtl_set_depth_target(ticket,depthTarget) != 0;
+                }
                 if (LastFrame == 0) Debug.Log("[AVTL] First decoded frame");
+#if AVTL_MOTION
+                VideoTicket = ticket;
+#endif
                 GL.IssuePluginEvent(renderer, ticket);
                 LastFrame = Time.unscaledTime;
             }
@@ -259,6 +324,11 @@ namespace Avtl
             Running = false;
             alvr_pause();
             avtl_stop_decoder();
+            requestedDepth = false;
+            HasDepth = false;
+            if (depth != null) UnityEngine.Object.Destroy(depth);
+            depth = null;
+            depthTarget = IntPtr.Zero;
             if (Video != null)
             {
                 Video.Release();

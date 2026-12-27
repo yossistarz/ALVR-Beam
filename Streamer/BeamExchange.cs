@@ -52,13 +52,23 @@ internal sealed class BeamExchange : IDisposable
         generation = Random.Shared.NextInt64(1,long.MaxValue);
         view.Write(2080,0L);
         view.Write(2088,0L);
+        for (int i=0;i<16;i++) view.Write(2104+i*8,0L);
+        view.Write(2096,0L);
         view.Write(40,0L);
         view.Write(2056,0L);
         view.Write(16,generation);
     }
 
     internal void Share(nint texture) => view.Write(2080,(long)texture);
+    internal void RequestDepth(bool enabled) => view.Write(2096,Direct && enabled ? generation : 0L);
     internal long GpuStamp => view.ReadInt64(2088);
+    internal bool HasDepth(long stamp)
+    {
+        if (!Direct || stamp <= 0) return false;
+        for (int i=0;i<16;i++)
+            if (view.ReadInt64(2104+i*8) == stamp) return true;
+        return false;
+    }
     internal long ImageStamp => view.ReadInt64(2064) == generation ? view.ReadInt64(2056) : 0;
     internal void WaitForFrame(bool gpu) => ready!.WaitOne(gpu ? 12 : 1);
 
@@ -93,6 +103,7 @@ internal sealed class BeamExchange : IDisposable
     public void Dispose()
     {
         Share(0);
+        view.Write(2096,0L);
         ready?.Dispose();
         poseReady?.Dispose();
         view.Write(8,0);

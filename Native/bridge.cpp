@@ -1,10 +1,14 @@
 #include "alvr.h"
+#include "DepthFill.h"
+#include "FrameSequence.h"
+#include "GpuTimers.h"
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
 #include <android/hardware_buffer.h>
 #include <android/log.h>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -16,7 +20,14 @@ std::mutex frameLock;
 bool decoding;
 void* pending;
 uint64_t timestamp;
+FrameSequence sequence;
+unsigned depthChecks, depthMisses;
 uint64_t burstAgeNs;
+std::vector<uint8_t> depthPixels, filledDepth;
+GLuint depthTarget;
+int depthWidth, depthHeight;
+bool useFilledDepth;
+GpuTimers gpuTimers;
 GLuint destination;
 int generation, width, height;
 bool failed;
@@ -164,12 +175,51 @@ bool copyFrame() {
     return ok;
 }
 
+// Upload from the ticket's staging buffer, not through a second Unity CPU copy.
+// A reduced grid can have an odd eye width, so rows need byte alignment.
+bool uploadDepth() {
+    GLint texture, buffer, alignment, rowLength, skipRows, skipPixels;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+    glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &buffer);
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
+    glGetIntegerv(GL_UNPACK_ROW_LENGTH, &rowLength);
+    glGetIntegerv(GL_UNPACK_SKIP_ROWS, &skipRows);
+    glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &skipPixels);
+    glBindTexture(GL_TEXTURE_2D, depthTarget);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+    const auto& pixels = useFilledDepth ? filledDepth : depthPixels;
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, depthWidth, depthHeight, GL_RED, GL_UNSIGNED_BYTE, pixels.data());
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, skipPixels);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, skipRows);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, rowLength);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, buffer);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    return glGetError() == GL_NO_ERROR;
+}
+
 void render(int ticket) {
     std::lock_guard<std::mutex> guard(frameLock);
     if (!pending || generation != ticket) return;
     failed = !copyFrame();
+    if (!failed && depthTarget) {
+        bool sample = depthChecks % 30 == 0;
+        if (sample) gpuTimers.start(0);
+        failed = !uploadDepth();
+        if (sample) gpuTimers.finish(0);
+    }
     if (!failed) alvr_report_submit(timestamp, 0);
     pending = nullptr;
+}
+
+void gpuMarker(int event) {
+    if (event < 2 || event > 7) return;
+    if (event & 1) gpuTimers.finish(event/2);
+    else gpuTimers.start(event/2);
 }
 }
 
@@ -191,6 +241,10 @@ void avtl_init(void* vm, void* activity, int w, int h, float hz) {
 void avtl_stop_decoder() {
     std::lock_guard<std::mutex> guard(frameLock);
     pending = nullptr;
+    sequence = {};
+    depthChecks = depthMisses = 0;
+    std::vector<uint8_t>().swap(depthPixels);
+    std::vector<uint8_t>().swap(filledDepth);
     failed = false;
     rejectedPose = false;
     if (decoding) alvr_destroy_decoder();
@@ -323,7 +377,9 @@ static int acquire(void* texture, AlvrViewParams* views, uint64_t maxAgeNs) {
     if (!guard.owns_lock()) return 0;
     if (pending || !decoding) return 0;
     if (failed) return -1;
-    if (!avtl_get_frame_bounded(&timestamp, &pending, maxAgeNs)) return 0;
+    if (!sequence.acquire([maxAgeNs](uint64_t* stamp, void** image) {
+            return avtl_get_frame_bounded(stamp, image, maxAgeNs);
+        }, timestamp, pending)) return 0;
     AlvrViewParams next[2]{};
     alvr_report_compositor_start(timestamp, next);
     for (const auto& view : next) {
@@ -343,6 +399,8 @@ static int acquire(void* texture, AlvrViewParams* views, uint64_t maxAgeNs) {
     views[0] = next[0];
     views[1] = next[1];
     destination = static_cast<GLuint>(reinterpret_cast<uintptr_t>(texture));
+    depthTarget = 0;
+    depthWidth = depthHeight = 0;
     return ++generation;
 }
 
@@ -354,5 +412,64 @@ int avtl_try_acquire(void* texture, AlvrViewParams* views) {
     return acquire(texture, views, 0);
 }
 
+int avtl_prepare_depth(int ticket, int* eyeWidth, int* rows, int* limits) {
+    std::lock_guard<std::mutex> guard(frameLock);
+    if (!pending || generation != ticket || width <= 0 || height <= 0) return 0;
+    depthPixels.resize(static_cast<size_t>(width) * height);
+    uint32_t size = avtl_take_depth(timestamp, depthPixels.data(), depthPixels.size());
+    int w = size & 65535, h = size >> 16;
+    bool valid = w && h && 2*w <= width && h <= height;
+    if (!valid) ++depthMisses;
+    if (++depthChecks % 300 == 0)
+        __android_log_print(ANDROID_LOG_INFO, "AVTL", "Depth frames: %u, missing: %u, stale video rejected: %u",
+                            depthChecks, depthMisses, sequence.rejected);
+    if (!valid) return 0;
+    *eyeWidth = w;
+    *rows = h;
+    depthWidth = 2*w;
+    depthHeight = h;
+    // Forward projection resolves gaps on the GPU and needs no per-eye reduction.
+    useFilledDepth = limits && (depthWidth < width || depthHeight < height);
+    if (!limits) return 1;
+    uint8_t left = 0, right = 0;
+    for (int y=0; y<h; ++y) {
+        const auto* row = depthPixels.data() + 2*y*w;
+        for (int x=0; x<w; ++x) {
+            left = std::max(left,row[x]);
+            right = std::max(right,row[x+w]);
+        }
+    }
+    *limits = left | (right << 8);
+    if (useFilledDepth) {
+        filledDepth.resize(2*w*h);
+        fillDepthNeighbours(depthPixels.data(),filledDepth.data(),w,h);
+    }
+    return 1;
+}
+
+int avtl_prepare_forward_depth(int ticket, int* eyeWidth, int* rows) {
+    return avtl_prepare_depth(ticket,eyeWidth,rows,nullptr);
+}
+
+float avtl_focus_distance(int ticket) {
+    int w, h;
+    if (!avtl_prepare_forward_depth(ticket,&w,&h)) return 0;
+    std::lock_guard<std::mutex> guard(frameLock);
+    if (!pending || generation != ticket) return 0;
+    return focusDistance(depthPixels.data(),w,h);
+}
+
+int avtl_set_depth_target(int ticket, void* texture) {
+    std::lock_guard<std::mutex> guard(frameLock);
+    if (!pending || generation != ticket || !depthWidth || !texture) return 0;
+    depthTarget = static_cast<GLuint>(reinterpret_cast<uintptr_t>(texture));
+    return 1;
+}
+
 void (*avtl_renderer())(int) { return render; }
+void (*avtl_gpu_marker())(int) { return gpuMarker; }
+
+void avtl_gpu_metrics(unsigned* values) {
+    for (int i=0;i<4;++i) values[i] = gpuTimers.take(i);
+}
 }
