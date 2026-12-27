@@ -8,6 +8,16 @@ namespace Avtl;
 public class DirectTests
 {
     [Theory]
+    [InlineData(1_500_000,5_000_000)]
+    [InlineData(24_750_000,24_750_000)]
+    [InlineData(240_000_000,200_000_000)]
+    public void AdaptiveImageRateStaysInsideDirectNvencLimits(int requested,int expected)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        Assert.Equal(expected,DirectServer.ImageRate(requested));
+    }
+
+    [Theory]
     [InlineData(60)]
     [InlineData(72)]
     [InlineData(90)]
@@ -359,7 +369,7 @@ public class DirectTests
     [InlineData(1,8)]
     [InlineData(4,8)]
     [InlineData(7,15)]
-    public void NativeEncoderEmitsEachFrameImmediatelyAndHonorsKeyframeRequests(int preset,int aq)
+    public async Task NativeEncoderEmitsEachFrameImmediatelyAndHonorsKeyframeRequests(int preset,int aq)
     {
         if (Environment.GetEnvironmentVariable("BEAM_TEST_NVENC") != "1") return;
         var gpu = DirectGpu.Available().First(g => g.Codec == "NVENC");
@@ -369,6 +379,7 @@ public class DirectTests
         Assert.False(encoder.Receive(1234));
         var image = new byte[3840*1088*4];
         long received = 0;
+        using var stream = new MemoryStream();
         for (int i = 1; i <= 12; i++)
         {
             if (i == 4) Assert.True(encoder.SetRate(15_000_000,60));
@@ -378,8 +389,32 @@ public class DirectTests
                 Assert.True(data.Length > 10);
                 Assert.Equal(i is 1 or 7,key);
                 Assert.Equal(key,config?.Length > 8);
+                stream.Write(data);
             });
             Assert.Equal(i,received);
+        }
+        string? ffmpeg = Environment.GetEnvironmentVariable("BEAM_TEST_FFMPEG");
+        if (string.IsNullOrEmpty(ffmpeg) || aq == 0) return;
+        using var trace = Process.Start(new ProcessStartInfo(ffmpeg,
+            "-nostdin -hide_banner -f h264 -i pipe:0 -c:v copy -bsf:v trace_headers -f null -")
+        {
+            UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardError = true
+        });
+        Assert.NotNull(trace);
+        var output = trace.StandardError.ReadToEndAsync();
+        stream.Position = 0;
+        stream.CopyTo(trace.StandardInput.BaseStream);
+        trace.StandardInput.Close();
+        Assert.True(trace.WaitForExit(10000));
+        Assert.Equal(0,trace.ExitCode);
+        var headers = await output;
+        // Check the actual PPS both before and after the live rate change.
+        foreach (var field in new[] { "chroma_qp_index_offset", "second_chroma_qp_index_offset" })
+        {
+            var values = System.Text.RegularExpressions.Regex.Matches(headers, $@"\b{field}\s+\S+\s+= (-?\d+)");
+            Assert.True(values.Count >= 2);
+            Assert.All(values, value => Assert.Equal(field.StartsWith("second") ? "-6" : "-12", value.Groups[1].Value));
         }
     }
 

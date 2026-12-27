@@ -248,6 +248,10 @@ internal sealed class DirectServer(BeamExchange exchange, string ffmpeg, string 
 
     internal static int DepthDimension(int pixels,int percent) => (pixels*Math.Clamp(percent,5,100)+99)/100;
 
+    // beam_rate rejects values outside the native Direct encoder's supported range.
+    internal static int ImageRate(float requested) =>
+        (int)Math.Clamp(MathF.Round(requested),5_000_000f,200_000_000f);
+
     internal static void SampleDepth(byte[] rgba,int width,int height,byte[] grid,int cols,int rows)
     {
         // Same nearest-surface reduction as the GPU, with the flip applied by
@@ -371,7 +375,7 @@ internal sealed class DirectServer(BeamExchange exchange, string ffmpeg, string 
                 if (!waiting && alvr_get_dynamic_encoder_params(out var update) &&
                     float.IsFinite(update.bitrate) && float.IsFinite(update.framerate))
                 {
-                    int requested = (int)Math.Clamp(MathF.Round(update.bitrate),1_000_000f,200_000_000f);
+                    int requested = ImageRate(update.bitrate);
                     int fps = (int)Math.Clamp(MathF.Round(update.framerate),1,hz);
                     if (requested != target || fps != encoderFps)
                     {

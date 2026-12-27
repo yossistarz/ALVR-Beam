@@ -135,6 +135,12 @@ struct Encoder {
         rc.zeroReorderDelay = 1;
         rc.enableAQ = aqStrength != 0;
         rc.aqStrength = aqStrength;
+        // At black luma a few quantized Cb steps still light up the blue channel.
+        // With spatial AQ, spend more of the same H.264 budget preserving chroma.
+        if (rc.enableAQ) {
+            rc.cbQPIndexOffset = -12;
+            rc.crQPIndexOffset = -6;
+        }
         if (api.nvEncInitializeEncoder(session, &init)) return false;
         NV_ENC_CREATE_INPUT_BUFFER in{};
         in.version = NV_ENC_CREATE_INPUT_BUFFER_VER;
