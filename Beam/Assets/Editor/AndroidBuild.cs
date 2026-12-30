@@ -44,8 +44,8 @@ namespace Avtl
 
             PlayerSettings.companyName = "AVTL";
             PlayerSettings.productName = "ALVR Beam";
-            PlayerSettings.bundleVersion = "0.14.2";
-            PlayerSettings.Android.bundleVersionCode = 39;
+            PlayerSettings.bundleVersion = "0.14.3";
+            PlayerSettings.Android.bundleVersionCode = 40;
             PlayerSettings.Android.optimizedFramePacing = false;
             PlayerSettings.SetApplicationIdentifier(NamedBuildTarget.Android, "com.avtl.beam");
             PlayerSettings.SetScriptingBackend(NamedBuildTarget.Android, ScriptingImplementation.IL2CPP);

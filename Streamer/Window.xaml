@@ -50,6 +50,12 @@
         </Border>
         <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
             <TextBlock Name="Transport" Foreground="#89EBC3" Text="SteamVR" Margin="0,0,0,6"/>
+            <WrapPanel Name="PacketOptions" Visibility="Collapsed" Margin="0,0,0,8">
+                <CheckBox Name="AutoPackets" Foreground="#F6F6F8" FontWeight="SemiBold"
+                          Click="ChangePacketSizing" Content="Auto packet size" Margin="0,0,12,0"
+                          ToolTip="Test the path on each Direct UDP connection. Uncheck to use the saved ALVR packet size on the next connection."/>
+                <TextBlock Name="PacketInfo" Foreground="#BCBCC3" TextWrapping="Wrap"/>
+            </WrapPanel>
             <CheckBox Name="Compatibility" Foreground="#F6F6F8" FontWeight="SemiBold"
                       Click="ChangeCompatibility" Content="Automatic compatibility"
                       ToolTip="When ALVR is idle, limit Beam video to 1920 pixels per eye and disable foveated encoding and HDR."/>

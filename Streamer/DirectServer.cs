@@ -79,6 +79,27 @@ internal sealed class DirectServer(BeamExchange exchange, string? ffmpeg, string
     [DllImport(Lib)] private static extern void alvr_initialize_logging(nint log,nint crash);
     [DllImport(Lib)] private static extern Target alvr_initialize();
     [DllImport(Lib)] private static extern void alvr_start_connection();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate byte PacketSelector(uint address, int configured, byte udp, out int selected);
+    [DllImport(Lib)] private static extern void beam_set_packet_selector(PacketSelector? selector);
+    private static readonly PacketSelector SelectPacket = ChoosePacket;
+    private static Host? companion;
+
+    private static byte ChoosePacket(uint address, int configured, byte udp, out int selected)
+    {
+        selected = configured;
+        try
+        {
+            var peer = new System.Net.IPAddress(new byte[] {
+                (byte)(address >> 24), (byte)(address >> 16), (byte)(address >> 8), (byte)address });
+            var host = companion;
+            if (host == null) return 0;
+            bool tunnel = host.IsTailnetPeer(peer);
+            if (udp != 0) selected = host.Packets.Select(peer, configured);
+            return tunnel ? (byte)1 : (byte)0;
+        }
+        catch (Exception) { return 0; } // Never unwind a managed exception into ALVR.
+    }
     [DllImport(Lib)] private static extern void alvr_shutdown();
     [DllImport(Lib)] private static extern ulong beam_dimensions();
     [StructLayout(LayoutKind.Sequential)]
@@ -116,9 +137,14 @@ internal sealed class DirectServer(BeamExchange exchange, string? ffmpeg, string
         alvr_initialize();
     }
 
-    public static void Shutdown() => alvr_shutdown();
+    public static void Shutdown()
+    {
+        beam_set_packet_selector(null);
+        alvr_shutdown();
+        companion = null;
+    }
 
-    public void Run(CancellationToken stop)
+    public void Run(CancellationToken stop, Host host)
     {
         ids[0] = alvr_path_to_id("/user/head");
         ids[1] = alvr_path_to_id("/user/hand/left");
@@ -131,6 +157,8 @@ internal sealed class DirectServer(BeamExchange exchange, string? ffmpeg, string
         Button("right/input/thumbstick/touch",411);
         Button("left/input/menu/click",412);
         Button("left/input/system/click",412);
+        companion = host;
+        beam_set_packet_selector(SelectPacket);
         alvr_start_connection();
         byte[] record = new byte[128];
         CancellationTokenSource? stream = null;

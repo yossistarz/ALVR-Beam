@@ -1,0 +1,308 @@
+diff --git a/alvr/server_core/src/bitrate.rs b/alvr/server_core/src/bitrate.rs
+index 2fcfde8..55760f9 100644
+--- a/alvr/server_core/src/bitrate.rs
++++ b/alvr/server_core/src/bitrate.rs
+@@ -15,7 +15,42 @@ pub struct DynamicEncoderParams {
+     pub framerate: f32,
+ }
+
++// Tracking and video share the latency measurement. On long paths multiple frames
++// are in flight, so dividing a single frame by the entire RTT understates capacity.
++struct TunnelRate {
++    target: f32,
++    baseline: f32,
++    latency_sum: f32,
++    samples: usize,
++}
++
++impl TunnelRate {
++    fn estimate(&mut self, frame_seconds: f32, bytes: f32, saturation: f32) -> f32 {
++        let count = std::mem::take(&mut self.samples);
++        let sum = std::mem::take(&mut self.latency_sum);
++        if count < 5 {
++            return self.target;
++        }
++        let delay = sum / count as f32;
++        // Use a window mean rather than a single low outlier. Let the baseline
++        // follow a persistent change of route slowly, not a short queue spike.
++        self.baseline = self.baseline.min(delay);
++        let queue = delay - self.baseline;
++        self.baseline += queue * 0.05;
++        let budget = frame_seconds.max(self.baseline * 0.1);
++        if queue > 2.0 * budget {
++            self.target * 0.8
++        } else if queue < budget && bytes * 8.0 / frame_seconds >= self.target * 0.7 {
++            // Probe gradually, and don't ramp up for a static desktop.
++            self.target + (self.target * 0.1 * saturation).min(2e6)
++        } else {
++            self.target
++        }
++    }
++}
++
+ pub struct BitrateManager {
++    tunnel: Option<TunnelRate>,
+     nominal_frame_interval: Duration,
+     frame_interval_average: SlidingWindowAverage<Duration>,
+     // note: why packet_sizes_bits_history is a queue and not a sliding average? Because some
+@@ -35,6 +70,7 @@ pub struct BitrateManager {
+ impl BitrateManager {
+     pub fn new(max_history_size: usize, initial_framerate: f32) -> Self {
+         Self {
++            tunnel: None,
+             nominal_frame_interval: Duration::from_secs_f32(1. / initial_framerate),
+             frame_interval_average: SlidingWindowAverage::new(
+                 Duration::from_millis(16),
+@@ -59,6 +95,16 @@ impl BitrateManager {
+         }
+     }
+
++    pub fn with_tunnel(mut self, enabled: bool) -> Self {
++        self.tunnel = enabled.then_some(TunnelRate {
++            target: 10e6,
++            baseline: f32::INFINITY,
++            latency_sum: 0.0,
++            samples: 0,
++        });
++        self
++    }
++
+     // Note: This is used to calculate the framerate/frame interval. The frame present is the most
+     // accurate event for this use.
+     pub fn report_frame_present(&mut self, config: &Switch<BitrateAdaptiveFramerateConfig>) {
+@@ -111,6 +157,12 @@ impl BitrateManager {
+             if history_timestamp == timestamp {
+                 self.packet_bytes_average.submit_sample(size_bytes as f32);
+                 self.network_latency_average.submit_sample(network_latency);
++                if let Some(tunnel) = &mut self.tunnel {
++                    if matches!(config, BitrateMode::Adaptive { .. }) {
++                        tunnel.latency_sum += network_latency.as_secs_f32();
++                        tunnel.samples += 1;
++                    }
++                }
+
+                 self.packet_bytes_history.pop_front();
+
+@@ -170,6 +222,7 @@ impl BitrateManager {
+             self.nominal_frame_interval
+         };
+
++        let framerate = 1.0 / f32::min(frame_interval.as_secs_f32(), 1.0);
+         let mut bitrate_directives = BitrateDirectives::default();
+
+         let bitrate_bps = match &config.mode {
+@@ -186,15 +239,24 @@ impl BitrateManager {
+                 let network_latency_average_s =
+                     self.network_latency_average.get_average().as_secs_f32();
+
+-                let mut throughput_bps =
+-                    packet_bytes_average * 8.0 * saturation_multiplier / network_latency_average_s;
++                let mut throughput_bps = if let Some(tunnel) = &mut self.tunnel {
++                    tunnel.estimate(
++                        frame_interval.as_secs_f32(),
++                        packet_bytes_average,
++                        *saturation_multiplier,
++                    )
++                } else {
++                    packet_bytes_average * 8.0 * saturation_multiplier / network_latency_average_s
++                };
+                 bitrate_directives.scaled_calculated_throughput_bps = Some(throughput_bps);
+
+-                if decoder_latency_limiter.enabled() {
+-                    throughput_bps =
+-                        f32::min(throughput_bps, self.dynamic_decoder_max_bytes_per_frame);
+-                    bitrate_directives.decoder_latency_limiter_bps =
+-                        Some(self.dynamic_decoder_max_bytes_per_frame);
++                if decoder_latency_limiter.enabled()
++                    && self.dynamic_decoder_max_bytes_per_frame < f32::MAX
++                {
++                    // The learned limit is bytes per frame, not bits per second.
++                    let limit_bps = self.dynamic_decoder_max_bytes_per_frame * 8.0 * framerate;
++                    throughput_bps = throughput_bps.min(limit_bps);
++                    bitrate_directives.decoder_latency_limiter_bps = Some(limit_bps);
+                 }
+
+                 if let Switch::Enabled(max_ms) = max_network_latency_ms {
+@@ -231,6 +293,10 @@ impl BitrateManager {
+                     bitrate_directives.manual_min_throughput_bps = Some(min_bps);
+                 }
+
++                if let Some(tunnel) = &mut self.tunnel {
++                    throughput_bps = throughput_bps.clamp(5e6, 200e6);
++                    tunnel.target = throughput_bps;
++                }
+                 // NB: Here we assign the calculated throughput to the requested bitrate. This is
+                 // crucial for the working of the adaptive bitrate algorithm. The goal is to
+                 // optimally occupy the available bandwidth, which is when the bitrate corresponds
+@@ -244,9 +310,99 @@ impl BitrateManager {
+         Some((
+             DynamicEncoderParams {
+                 bitrate_bps,
+-                framerate: 1.0 / f32::min(frame_interval.as_secs_f32(), 1.0),
++                framerate,
+             },
+             bitrate_directives,
+         ))
+     }
+ }
++
++#[cfg(test)]
++mod direct_bitrate_tests {
++    use super::*;
++    use alvr_session::DecoderLatencyLimiter;
++
++    #[test]
++    fn tunnel_tolerates_propagation_but_backs_off_under_queueing() {
++        let config = BitrateConfig {
++            mode: BitrateMode::Adaptive {
++                saturation_multiplier: 0.95,
++                max_throughput_mbps: Switch::Enabled(12),
++                min_throughput_mbps: Switch::Enabled(7),
++                max_network_latency_ms: Switch::Disabled,
++                encoder_latency_limiter: Switch::Disabled,
++                decoder_latency_limiter: Switch::Disabled,
++            },
++            adapt_to_framerate: Switch::Disabled,
++            history_size: 32,
++            image_corruption_fix: false,
++        };
++        let mut manager = BitrateManager::new(config.history_size, 60.).with_tunnel(true);
++        let mut update = |delay, size| {
++            for i in 0..60 {
++                let ts = Duration::from_millis(i);
++                manager.report_frame_encoded(ts, Duration::from_millis(2), size);
++                manager.report_frame_latencies(
++                    &config.mode,
++                    ts,
++                    Duration::from_millis(delay),
++                    Duration::from_millis(5),
++                );
++            }
++            manager.update_needed = true;
++            manager.get_encoder_params(&config).unwrap().0.bitrate_bps
++        };
++        assert!(update(200, 20_000) > 10e6);
++        for _ in 0..5 {
++            update(200, 25_000);
++        }
++        assert_eq!(update(200, 25_000), 12e6);
++        assert!(update(310, 25_000) < 12e6);
++        assert_eq!(update(400, 25_000), 7_680_000.);
++        assert_eq!(update(500, 25_000), 7e6);
++        assert_eq!(update(200, 500), 7e6);
++        assert!(update(200, 25_000) > 7e6);
++    }
++
++    #[test]
++    fn slow_decoder_limits_bits_per_second_at_the_encoder_frame_rate() {
++        let config = BitrateConfig {
++            mode: BitrateMode::Adaptive {
++                saturation_multiplier: 0.95,
++                max_throughput_mbps: Switch::Disabled,
++                min_throughput_mbps: Switch::Disabled,
++                max_network_latency_ms: Switch::Disabled,
++                encoder_latency_limiter: Switch::Disabled,
++                decoder_latency_limiter: Switch::Enabled(DecoderLatencyLimiter {
++                    max_decoder_latency_ms: 30,
++                    latency_overstep_frames: 90,
++                    latency_overstep_multiplier: 0.99,
++                }),
++            },
++            adapt_to_framerate: Switch::Disabled,
++            history_size: 32,
++            image_corruption_fix: false,
++        };
++        for fps in [60., 90.] {
++            let mut manager = BitrateManager::new(config.history_size, fps);
++            for i in 1..=90 {
++                let ts = Duration::from_millis(i);
++                manager.report_frame_encoded(ts, Duration::from_millis(2), 50_000);
++                manager.report_frame_latencies(
++                    &config.mode,
++                    ts,
++                    Duration::from_millis(8),
++                    Duration::from_millis(31),
++                );
++            }
++            let (params, stats) = manager.get_encoder_params(&config).unwrap();
++            let expected = 50_000. * 8. * fps * 0.99;
++            assert!(
++                (params.bitrate_bps - expected).abs() < 10.,
++                "at {fps} fps requested {} bps instead of {expected}",
++                params.bitrate_bps
++            );
++            assert_eq!(stats.decoder_latency_limiter_bps, Some(params.bitrate_bps));
++        }
++    }
++}
+diff --git a/alvr/server_core/src/connection.rs b/alvr/server_core/src/connection.rs
+index 18a64ab..9f690df 100644
+--- a/alvr/server_core/src/connection.rs
++++ b/alvr/server_core/src/connection.rs
+@@ -40,6 +40,41 @@ use std::{
+     time::{Duration, Instant},
+ };
+
++type PacketSelector = extern "C" fn(u32, i32, u8, &mut i32) -> u8;
++static PACKET_SELECTOR: RwLock<Option<PacketSelector>> = RwLock::new(None);
++
++#[no_mangle]
++pub extern "C" fn beam_set_packet_selector(selector: Option<PacketSelector>) {
++    *PACKET_SELECTOR.write() = selector;
++}
++
++fn stream_route(ip: IpAddr, udp: bool, configured: i32, selector: Option<PacketSelector>) -> (bool, i32) {
++    if let (IpAddr::V4(address), Some(select)) = (ip, selector) {
++        let mut selected = configured;
++        let tunnel = select(u32::from(address), configured, udp as u8, &mut selected) != 0;
++        if udp && (1024..=configured).contains(&selected) {
++            return (tunnel, selected);
++        }
++        return (tunnel, configured);
++    }
++    (false, configured)
++}
++
++#[test]
++fn packet_selection_is_per_connection_and_never_raises_the_configured_size() {
++    extern "C" fn select(ip: u32, _: i32, _: u8, size: &mut i32) -> u8 {
++        *size = 1248;
++        (ip == 0x64400002) as u8
++    }
++    let beam = "100.64.0.2".parse().unwrap();
++    assert_eq!(stream_route(beam, true, 1400, Some(select)), (true, 1248));
++    assert_eq!(stream_route(beam, true, 1100, Some(select)), (true, 1100));
++    assert_eq!(stream_route(beam, false, 1400, Some(select)), (true, 1400));
++    assert_eq!(stream_route(beam, true, 1400, None), (false, 1400));
++    let lan = "192.0.2.4".parse().unwrap();
++    assert_eq!(stream_route(lan, true, 1400, Some(select)), (false, 1248));
++}
++
+ const RETRY_CONNECT_MIN_INTERVAL: Duration = Duration::from_secs(1);
+ const HANDSHAKE_ACTION_TIMEOUT: Duration = Duration::from_secs(2);
+ pub const STREAMING_RECV_TIMEOUT: Duration = Duration::from_millis(500);
+@@ -825,6 +860,15 @@ fn connection_pipeline(
+     };
+
+     let wired = client_ip.is_loopback();
++    let selector = *PACKET_SELECTOR.read();
++    let (tunnel, size) = stream_route(
++        client_ip,
++        !wired && matches!(initial_settings.connection.stream_protocol, SocketProtocol::Udp),
++        initial_settings.connection.packet_size,
++        selector,
++    );
++    initial_settings.connection.packet_size = size;
++    stream_session.session_settings.connection.packet_size = size;
+
+     dbg_connection!("connection_pipeline: send streaming config");
+     let stream_config_packet = alvr_packets::encode_stream_config(
+@@ -887,7 +931,7 @@ fn connection_pipeline(
+     ));
+
+     *ctx.bitrate_manager.lock() =
+-        BitrateManager::new(initial_settings.video.bitrate.history_size, fps);
++        BitrateManager::new(initial_settings.video.bitrate.history_size, fps).with_tunnel(tunnel);
+
+     let stream_protocol = if wired {
+         SocketProtocol::Tcp

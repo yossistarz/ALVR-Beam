@@ -12,12 +12,14 @@ if (!(Test-Path "$work\.git")) { git -C $source worktree add --quiet --detach $w
 if ((git -C $work rev-parse HEAD) -ne $pin) { throw 'Unexpected Direct checkout revision.' }
 New-Item -ItemType Directory -Force "$work\openvr\headers",$Output | Out-Null
 Copy-Item "$source\openvr\headers\openvr_driver.h" "$work\openvr\headers"
-$patch = "$PSScriptRoot\direct.patch"
-$PSNativeCommandUseErrorActionPreference = $false
-git -C $work apply --check --reverse --ignore-space-change --recount $patch 2>$null
-$applied = $LASTEXITCODE -eq 0
-$PSNativeCommandUseErrorActionPreference = $true
-if (!$applied) { git -C $work apply --ignore-space-change --recount $patch }
+foreach ($file in 'direct.patch','direct-bitrate.patch') {
+    $patch = "$PSScriptRoot\$file"
+    $PSNativeCommandUseErrorActionPreference = $false
+    git -C $work apply --check --reverse --ignore-space-change --recount $patch 2>$null
+    $applied = $LASTEXITCODE -eq 0
+    $PSNativeCommandUseErrorActionPreference = $true
+    if (!$applied) { git -C $work apply --ignore-space-change --recount $patch }
+}
 & "$PSScriptRoot\PrepareDepth.ps1" -Work $work
 if (Test-Path "$root\.deps\cargo\bin\cargo.exe") {
     $env:CARGO_HOME = "$root\.deps\cargo"

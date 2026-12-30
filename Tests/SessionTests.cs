@@ -386,6 +386,58 @@ public class SessionTests
     }
 
     [Fact]
+    public void TailnetAnnouncesOnlyToOnlineAndroidDevicesAndReportsTheActivePath()
+    {
+        using var json = JsonDocument.Parse("""
+        {"BackendState":"Running","Self":{"TailscaleIPs":["100.64.0.1"]},"Peer":{
+          "a":{"Online":true,"OS":"android","TailscaleIPs":["fd00::1","100.64.0.2"],"Active":true,"CurAddr":"endpoint","Relay":"region"},
+          "b":{"Online":true,"OS":"android","TailscaleIPs":["100.64.0.3"],"Active":true,"CurAddr":"","Relay":"region"},
+          "c":{"Online":true,"OS":"android","TailscaleIPs":["100.127.255.254"],"Active":false,"Relay":"region"},
+          "d":{"Online":true,"OS":"windows","TailscaleIPs":["100.64.0.5"]},
+          "e":{"Online":false,"OS":"android","TailscaleIPs":["100.64.0.6"]},
+          "f":{"Online":true,"OS":"android","TailscaleIPs":["100.128.0.1","192.0.2.4"]},
+          "g":{"Online":true,"OS":"android","TailscaleIPs":["100.64.0.1"]}
+        }}
+        """);
+        var snapshot = Tailnet.Parse(json.RootElement)!;
+        Assert.Equal(3, snapshot.Android.Count);
+        Assert.Equal(Discovery.DirectRoute, snapshot.Android[IPAddress.Parse("100.64.0.2")]);
+        Assert.Equal(Discovery.RelayRoute, snapshot.Android[IPAddress.Parse("100.64.0.3")]);
+        Assert.Equal(Discovery.UnknownRoute, snapshot.Android[IPAddress.Parse("100.127.255.254")]);
+        using var stopped = JsonDocument.Parse("""{"BackendState":"Stopped"}""");
+        Assert.Null(Tailnet.Parse(stopped.RootElement));
+    }
+
+    [Fact]
+    public void TailnetRequiresReplyFromAnnouncingPeerAndPrefersLocalRoute()
+    {
+        var pending = new Dictionary<IPAddress, string>();
+        var requests = new List<IPAddress>();
+        var vpn = IPAddress.Parse("100.88.1.3");
+        var lan = IPAddress.Parse("192.0.2.4");
+        byte[] reply = Encoding.ASCII.GetBytes(Discovery.IdentityPrefix + Host.Identity([1,2]) + " Office");
+        byte[] hello = Encoding.ASCII.GetBytes(Discovery.Announcement + Discovery.RelayRoute);
+        DiscoveredPc? Receive(IPAddress ip, byte[] bytes, int port = Discovery.Port) =>
+            TailnetScan.Receive(pending, new IPEndPoint(ip,port), bytes, requests.Add);
+        Assert.Null(Receive(vpn, reply));
+        Assert.Null(Receive(lan, hello));
+        Assert.Null(Receive(vpn, "AVTL/2 HERE invalid"u8.ToArray()));
+        Assert.Empty(requests);
+        Assert.Null(Receive(vpn, hello, 43456));
+        Assert.Equal(vpn, Assert.Single(requests));
+        Assert.Null(Receive(vpn, reply, 43456));
+        Assert.Null(Receive(IPAddress.Parse("100.88.1.4"), reply));
+        var pc = Receive(vpn,reply)!;
+        Assert.Equal(Discovery.RelayRoute,pc.Route);
+        Assert.Null(Receive(vpn,reply));
+        var hosts = new List<DiscoveredPc> { pc };
+        Assert.True(Discovery.AddHost(hosts, Discovery.ParseHost(lan,reply)!));
+        Assert.Equal(lan,Assert.Single(hosts).Address);
+        Assert.False(Discovery.AddHost(hosts, pc));
+        Assert.Equal(lan,Assert.Single(hosts).Address);
+    }
+
+    [Fact]
     public void NewDiscoveryUsesIdentityAcrossRoutesAndKeepsSameNamedPcsSeparate()
     {
         var hosts = new List<DiscoveredPc>();

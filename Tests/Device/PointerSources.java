@@ -267,6 +267,20 @@ public final class PointerSources {
     }
 
     public static void main(String[] args) throws Exception {
+        java.net.InetAddress local = java.net.InetAddress.getByName("127.0.0.1");
+        try (var channel = java.nio.channels.DatagramChannel.open();
+             var listener = new java.net.DatagramSocket(0, local)) {
+            channel.configureBlocking(false);
+            if (WifiDiscovery.bindWifi(channel.socket(), local, socket -> {
+                throw new java.net.SocketException("Network selection denied");
+            })) throw new AssertionError("Explicit network binding did not fail");
+            listener.setSoTimeout(1000);
+            channel.send(ByteBuffer.wrap(new byte[]{1}), listener.getLocalSocketAddress());
+            var packet = new java.net.DatagramPacket(new byte[1], 1);
+            listener.receive(packet);
+            if (!local.equals(packet.getAddress()) || packet.getPort() != channel.socket().getLocalPort())
+                throw new AssertionError("Discovery did not retain the local socket after VPN denial");
+        }
         byte[] pin = java.security.MessageDigest.getInstance("SHA-256").digest(new byte[]{1,2,3});
         if (!InputPairings.serverId(pin).equals("19c6197e2140b9d034fb20b9ac7bb753"))
             throw new AssertionError("Server ID differs from the Windows discovery response");

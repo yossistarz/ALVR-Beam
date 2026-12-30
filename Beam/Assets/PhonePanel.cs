@@ -575,7 +575,7 @@ namespace Avtl
             Label(panel, "Connect to your PC", 0, -402, 52, Ink, true);
             if (hosts.Count == 0)
             {
-                Label(panel, searching ? "Looking for PCs on Wi-Fi..." : "No local PC found. Open ALVR Beam Streamer. For Tailscale, enter the PC's VPN address.", 0, -150, 32, Muted, false, 580, 230);
+                Label(panel, searching ? "Looking for PCs on Wi-Fi and Tailscale..." : "No PC found. Open ALVR Beam Streamer. For Tailscale, update both apps or enter the PC's VPN address.", 0, -150, 32, Muted, false, 580, 230);
             }
             else
             {
@@ -583,7 +583,7 @@ namespace Avtl
 #if AVTL_REPLAY
                 Debug.Log($"[AVTL REPLAY] discovered {host.Address} {Screen.width} {Screen.height}");
 #endif
-                Label(panel, $"Local PC {index + 1} of {hosts.Count}", 0, -310, 28, Muted);
+                Label(panel, $"{Discovery.RouteLabel(host.Route)}  /  PC {index + 1} of {hosts.Count}", 0, -310, 28, Muted);
                 Card("PC",0,-173,612,164);
                 Label(panel, host.Name, 0, -205, 36, Ink, true);
                 string id = host.Id == null ? "" : "  /  ID " + host.Id.Substring(0, 8);

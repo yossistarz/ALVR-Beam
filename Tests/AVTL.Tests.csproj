@@ -14,6 +14,8 @@
     <Compile Include="..\Beam\Assets\Session.cs" Link="Session.cs" />
     <Compile Include="..\Beam\Assets\GlassesLevel.cs" Link="GlassesLevel.cs" />
     <Compile Include="..\Streamer\Host.cs" Link="Host.cs" />
+    <Compile Include="..\Streamer\Tailnet.cs" Link="Tailnet.cs" />
+    <Compile Include="..\Streamer\PacketSizing.cs" Link="PacketSizing.cs" />
     <Compile Include="..\Streamer\BeamExchange.cs" Link="BeamExchange.cs" />
     <Compile Include="..\Streamer\DirectEncoder.cs" Link="DirectEncoder.cs" />
     <Compile Include="..\Streamer\DirectServer.cs" Link="DirectServer.cs" />

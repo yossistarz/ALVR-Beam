@@ -19,6 +19,12 @@ public sealed class Host : IDisposable
     private readonly HttpClient http = new(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false });
     private readonly ConcurrentDictionary<string, (IPEndPoint Peer, long Time)> waiting = new();
     private UdpClient? advertiser;
+    private readonly Tailnet tailnet = new();
+    internal readonly PacketSizing Packets = new();
+    internal bool IsTailnetPeer(IPAddress address) => tailnet.Route(address) != null;
+    public string? StreamRoute => streamingPeer is not { } peer ? null :
+        tailnet.Route(peer) is string path ? Discovery.RouteLabel(path) :
+        Discovery.IsTailAddress(peer) ? "Route unknown" : "Local";
     private volatile IPAddress? streamingPeer;
     private volatile bool beamLive;
     private readonly bool direct;
@@ -58,7 +64,15 @@ public sealed class Host : IDisposable
     public async Task Advertise(CancellationToken stop)
     {
         using var udp = new UdpClient(Discovery.Port);
-        await Advertise(udp, stop);
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        var announce = ServerId == null ? Task.CompletedTask : Task.Run(() => tailnet.Run(lifetime.Token));
+        try { await Advertise(udp, stop); }
+        finally
+        {
+            lifetime.Cancel();
+            try { await announce; }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        }
     }
 
     internal async Task Advertise(UdpClient udp, CancellationToken stop)

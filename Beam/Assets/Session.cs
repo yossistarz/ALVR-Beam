@@ -13,6 +13,7 @@ namespace Avtl
         public readonly string? Id;
         public readonly string Name;
         public readonly IPAddress Address;
+        public string Route { get; internal set; } = "";
         internal readonly HashSet<IPAddress> Routes = new HashSet<IPAddress>();
 
         public DiscoveredPc(IPAddress address, string name, string? id = null)
@@ -31,6 +32,18 @@ namespace Avtl
         public const string Prefix = "AVTL/1 PC ";
         public const string IdentityQuery = "AVTL/2 DISCOVER";
         public const string IdentityPrefix = "AVTL/2 PC ";
+        public const string Announcement = "AVTL/2 HERE ";
+        public const string DirectRoute = "DIRECT", RelayRoute = "RELAY", UnknownRoute = "VPN";
+        public static string RouteLabel(string route) => route switch
+        {
+            DirectRoute => "Tailscale Direct",
+            RelayRoute => "Tailscale Relay",
+            UnknownRoute => "Tailscale",
+            _ => "Local"
+        };
+
+        public static bool IsTailAddress(IPAddress address) =>
+            address.AddressFamily == AddressFamily.InterNetwork && (HostNumber(address) & 0xffc00000u) == 0x64400000u;
         public const string Waiting = "AVTL/1 WAIT ";
         public const string Declined = "AVTL/1 DECLINE ";
         public const string View = "AVTL/1 VIEW";
@@ -98,11 +111,25 @@ namespace Avtl
         {
             // An older Streamer only supplies an address. Upgrade its row on a v2 reply.
             int index = hosts.FindIndex(h => h.Routes.Contains(pc.Address));
-            if (index >= 0 && (pc.Id == null || hosts[index].Id != null)) return false;
+            if (index >= 0 && (pc.Id == null || hosts[index].Id != null))
+            {
+                var previous = hosts[index];
+                if (pc.Id == null || previous.Id != pc.Id || !pc.Address.Equals(previous.Address) ||
+                    pc.Route == previous.Route) return false;
+                previous.Route = pc.Route;
+                return true;
+            }
             var known = pc.Id == null ? null : hosts.Find(h => h.Id == pc.Id);
             if (known != null)
             {
                 if (known.Routes.Count < 16) known.Routes.Add(pc.Address);
+                if (known.Route != "" && pc.Route == "")
+                {
+                    pc.Routes.UnionWith(known.Routes);
+                    hosts[hosts.IndexOf(known)] = pc;
+                    if (index >= 0) hosts.RemoveAt(index);
+                    return true;
+                }
                 if (index < 0) return false;
                 hosts.RemoveAt(index);
             }
@@ -111,6 +138,62 @@ namespace Avtl
             else return false;
             return true;
         }
+    }
+
+    public sealed class TailnetScan : IDisposable
+    {
+        readonly UdpClient socket;
+        readonly Dictionary<IPAddress, string> pending = new Dictionary<IPAddress, string>();
+
+        public TailnetScan(IPAddress local)
+        {
+            socket = new UdpClient(new IPEndPoint(local, Discovery.Port));
+        }
+
+        public bool Poll(out DiscoveredPc? pc)
+        {
+            pc = null;
+            if (socket.Available == 0) return false;
+            IPEndPoint sender = new IPEndPoint(IPAddress.Any, 0);
+            byte[] data = socket.Receive(ref sender);
+            pc = Receive(pending, sender, data, Send);
+            return true;
+        }
+
+        void Send(IPAddress address)
+        {
+            byte[] query = Encoding.ASCII.GetBytes(Discovery.IdentityQuery);
+            socket.Send(query, query.Length, new IPEndPoint(address, Discovery.Port));
+        }
+
+        internal static DiscoveredPc? Receive(Dictionary<IPAddress, string> pending, IPEndPoint sender,
+            byte[] data, Action<IPAddress> query)
+        {
+            if (!Discovery.IsTailAddress(sender.Address) || data.Length > 112) return null;
+            string packet = Encoding.ASCII.GetString(data);
+            if (packet.StartsWith(Discovery.Announcement, StringComparison.Ordinal))
+            {
+                string route = packet.Substring(Discovery.Announcement.Length);
+                if (route != Discovery.DirectRoute && route != Discovery.RelayRoute && route != Discovery.UnknownRoute)
+                    return null;
+                if (pending.Count >= 32 && !pending.ContainsKey(sender.Address)) return null;
+                pending[sender.Address] = route;
+                query(sender.Address);
+            }
+            else if (sender.Port == Discovery.Port && pending.TryGetValue(sender.Address, out var path))
+            {
+                var discovered = Discovery.ParseHost(sender.Address, data);
+                if (discovered?.Id != null)
+                {
+                    pending.Remove(sender.Address);
+                    discovered.Route = path;
+                    return discovered;
+                }
+            }
+            return null;
+        }
+
+        public void Dispose() => socket.Dispose();
     }
 
     // Read-only status on the discovery port. A probe cannot change PC settings or grant trust.

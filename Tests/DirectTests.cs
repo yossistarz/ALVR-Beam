@@ -8,6 +8,27 @@ namespace Avtl;
 public class DirectTests
 {
     [Fact]
+    public void AutomaticPacketSizeRetestsEachConnectionAndRespectsTheSavedCeiling()
+    {
+        var sizing = new PacketSizing();
+        var beam = System.Net.IPAddress.Parse("192.0.2.4");
+        int limit = 1248, outliers = 0;
+        Task<bool> Probe(System.Net.IPAddress peer, int size)
+        {
+            Assert.Equal(beam, peer);
+            return Task.FromResult(size <= limit || size == 1400 && ++outliers == 1);
+        }
+        Assert.Equal(1248, sizing.Select(beam, 1400, Probe));
+        limit = 1400;
+        Assert.Equal(1400, sizing.Select(beam, 1400, Probe));
+        Assert.Equal(1152, sizing.Select(beam, 1152, Probe));
+        limit = 0;
+        Assert.Equal(1200, sizing.Select(beam, 1400, Probe));
+        sizing.Automatic = false;
+        Assert.Equal(1400, sizing.Select(beam, 1400, (_, _) => throw new Exception("Unexpected probe")));
+    }
+
+    [Fact]
     public void PortableFFmpegWorksWithoutPathAndRespectsExplicitOverride()
     {
         var folder = Directory.CreateTempSubdirectory();

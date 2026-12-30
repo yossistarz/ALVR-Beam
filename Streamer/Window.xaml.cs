@@ -21,6 +21,7 @@ public partial class StreamerWindow : Window
     private readonly BeamExchange exchange;
     private readonly bool direct;
     private static readonly string LaunchFile = Path.Combine(Path.GetDirectoryName(ManualVideo)!,"direct-app.json");
+    private static readonly string ManualPackets = Path.Combine(Path.GetDirectoryName(ManualVideo)!,"Direct","manual-packets");
     private DirectAppSettings app = new();
     private ProcessStartInfo? restart;
     private bool live, launching;
@@ -101,6 +102,9 @@ public partial class StreamerWindow : Window
             Compatibility.Visibility = Visibility.Collapsed;
             SwitchButton.Content = "Switch to SteamVR";
             DirectApp.Visibility = Visibility.Visible;
+            PacketOptions.Visibility = Visibility.Visible;
+            host.Packets.Automatic = !File.Exists(ManualPackets);
+            AutoPackets.IsChecked = host.Packets.Automatic;
             try { app = DirectAppSettings.Load(LaunchFile); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
             { Notice.Text = "Cannot read Direct app preference. Choose the app again."; }
@@ -213,6 +217,28 @@ public partial class StreamerWindow : Window
         exchange.Publish(host.BeamLive);
         string state = host.BeamLive ? exchange.WearingText : "Idle";
         Transport.Text = (direct ? "Direct" : "SteamVR") + "  /  " + state;
+        if (host.StreamRoute is string route) Transport.Text += "  /  " + route;
+        if (direct) PacketInfo.Text = host.Packets.Status;
+    }
+
+    private void ChangePacketSizing(object sender, RoutedEventArgs e)
+    {
+        bool automatic = AutoPackets.IsChecked == true;
+        try
+        {
+            if (automatic) File.Delete(ManualPackets);
+            else
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(ManualPackets)!);
+                File.WriteAllText(ManualPackets, "");
+            }
+            host.Packets.Automatic = automatic;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AutoPackets.IsChecked = host.Packets.Automatic;
+            Notice.Text = "Could not save packet sizing preference: " + ex.Message;
+        }
     }
 
     private async Task RunDirect(string? binary,string encoder)
@@ -228,7 +254,7 @@ public partial class StreamerWindow : Window
                         text => Dispatcher.InvokeAsync(() => Notice.Text = text),
                         (w,h) => Dispatcher.Invoke(() => DirectWaiting.Render(w,h)),
                         () => host.DirectAdapter, () => host.DirectPacing, Path.Combine(directory,"encoder.json"));
-                    server.Run(stop.Token);
+                    server.Run(stop.Token, host);
                 }
                 finally { DirectServer.Shutdown(); }
             });

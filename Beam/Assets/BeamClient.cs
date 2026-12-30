@@ -142,20 +142,37 @@ namespace Avtl
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
             readonly AndroidJavaObject socket;
+            TailnetScan vpn;
+            public bool HasVpn => vpn != null;
 
             public ScanSocket()
             {
                 using var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
                 using var activity = player.GetStatic<AndroidJavaObject>("currentActivity");
-                socket = new AndroidJavaObject("com.avtl.beam.WifiDiscovery", activity, Discovery.Port);
+                const string scanner = "com.avtl.beam.WifiDiscovery";
+                try
+                {
+                    using var wifi = new AndroidJavaClass(scanner);
+                    string local = wifi.CallStatic<string>("vpnAddress", activity);
+                    if (Discovery.TryAddress(local, out var ip) && Discovery.IsTailAddress(ip))
+                        vpn = new TailnetScan(ip);
+                }
+                catch (Exception e) when (e is SocketException || e is AndroidJavaException)
+                {
+                    Debug.LogWarning("[AVTL] VPN discovery unavailable. Continuing on Wi-Fi.");
+                }
+                try { socket = new AndroidJavaObject(scanner, activity, Discovery.Port); }
+                catch (AndroidJavaException) when (vpn != null) { }
             }
 
-            public void Send(string query) => socket.Call("send", query);
+            public void Send(string query) => socket?.Call("send", query);
 
             public bool Poll(out DiscoveredPc pc)
             {
                 pc = null;
-                string packet = socket.Call<string>("poll");
+                try { if (vpn != null && vpn.Poll(out pc)) return true; }
+                catch (SocketException) { vpn.Dispose(); vpn = null; }
+                string packet = socket?.Call<string>("poll");
                 if (packet == null) return false;
                 int split = packet.IndexOf(' ');
                 if (split > 0 && Discovery.TryAddress(packet.Substring(0, split), out var address))
@@ -165,12 +182,14 @@ namespace Avtl
 
             public void Dispose()
             {
-                try { socket.Call("close"); }
+                vpn?.Dispose();
+                try { socket?.Call("close"); }
                 catch (AndroidJavaException) { }
-                socket.Dispose();
+                socket?.Dispose();
             }
 #else
             readonly UdpClient socket = new UdpClient(0) { EnableBroadcast = true };
+            public bool HasVpn => false;
 
             public void Send(string text)
             {
@@ -203,7 +222,7 @@ namespace Avtl
             try
             {
                 scan = new ScanSocket();
-                scanEnd = Time.unscaledTime + 3;
+                scanEnd = Time.unscaledTime + (scan.HasVpn ? 8 : 3);
                 nextScan = 0;
                 phone.ShowHosts(hosts, true);
             }
