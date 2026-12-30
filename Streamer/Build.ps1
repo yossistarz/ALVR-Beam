@@ -1,5 +1,5 @@
 # Run with PowerShell 7.4+ and .NET 10. Does not install drivers or launch SteamVR.
-param([switch]$Direct,[string]$OutputDirectory)
+param([switch]$Direct,[string]$OutputDirectory,[string]$FFmpegDirectory)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = Split-Path $PSScriptRoot
@@ -10,6 +10,22 @@ if (Get-Process AVTL.Streamer -ErrorAction SilentlyContinue | Where-Object Path 
 dotnet publish "$PSScriptRoot\AVTL.Streamer.csproj" -c Release --nologo -o $output
 if ($Direct) {
     & "$root\Native\BuildDirect.ps1" -Output $output
+    if (!$FFmpegDirectory) {
+        $exe = Get-Command ffmpeg.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($exe -and (Split-Path $exe.Source -Parent | Split-Path -Leaf) -eq 'bin') {
+            $dist = Split-Path (Split-Path $exe.Source)
+            if ((Split-Path $dist -Leaf) -match '^ffmpeg-[\w.-]+-(full|essentials)_build$') { $FFmpegDirectory = $dist }
+        }
+    }
+    if ($FFmpegDirectory) {
+        $dist = (Resolve-Path -LiteralPath $FFmpegDirectory).Path
+        if (Get-ChildItem -LiteralPath "$dist\bin" -Filter '*.dll') { throw 'Use a static FFmpeg build, not shared DLLs.' }
+        New-Item -ItemType Directory -Force "$output\FFmpeg\bin" | Out-Null
+        Copy-Item -LiteralPath "$dist\LICENSE","$dist\README.txt" -Destination "$output\FFmpeg"
+        Copy-Item -LiteralPath "$dist\bin\ffmpeg.exe" -Destination "$output\FFmpeg\bin"
+    } else {
+        Write-Warning 'No static FFmpeg package found. For a portable build pass -FFmpegDirectory with the extracted Gyan build folder.'
+    }
     Get-Item "$output\AVTL.Streamer.exe", "$output\beam_server_core.dll"
     return
 }

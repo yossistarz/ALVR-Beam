@@ -378,6 +378,7 @@ public class SessionTests
     [Fact]
     public void SelectedHostUsesRustIpv4ByteOrder()
     {
+        Assert.True(Discovery.TryAddress("100.97.1.20", out _));
         Assert.True(Discovery.TryAddress(" 192.0.2.4 ", out var address));
         Assert.Equal(0xc0000204u, Discovery.HostNumber(address));
         foreach (var invalid in new[] { "192.168.01.2", "127.1", "1.2.3", "::1", "255.255.255.255", "224.0.0.1", "0.0.0.0" })
@@ -385,10 +386,31 @@ public class SessionTests
     }
 
     [Fact]
+    public void NewDiscoveryUsesIdentityAcrossRoutesAndKeepsSameNamedPcsSeparate()
+    {
+        var hosts = new List<DiscoveredPc>();
+        var first = IPAddress.Parse("192.0.2.10");
+        var vpn = IPAddress.Parse("100.97.1.20");
+        var other = IPAddress.Parse("192.0.2.11");
+        var id = Host.Identity([1,2,3]);
+        Assert.Equal("19c6197e2140b9d034fb20b9ac7bb753", id);
+        byte[] Reply(string value) => Encoding.UTF8.GetBytes(Discovery.IdentityPrefix + value + " PC");
+        Assert.True(Discovery.AddHost(hosts,Discovery.ParseHost(first,"AVTL/1 PC PC"u8.ToArray())!));
+        Assert.True(Discovery.AddHost(hosts,Discovery.ParseHost(first,Reply(id))!));
+        Assert.False(Discovery.AddHost(hosts,Discovery.ParseHost(vpn,Reply(id))!));
+        Assert.False(Discovery.AddHost(hosts,Discovery.ParseHost(vpn,"AVTL/1 PC PC"u8.ToArray())!));
+        Assert.Equal(id,Assert.Single(hosts).Id);
+        Assert.True(Discovery.AddHost(hosts,Discovery.ParseHost(other,Reply(Host.Identity([4,5,6])))!));
+        Assert.Equal(2,hosts.Count);
+        Assert.Null(Discovery.ParseHost(other,Reply("not-an-id")));
+    }
+
+    [Fact]
     public async Task DiscoveryRespondsOnlyToTheExpectedProtocol()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        using var host = new Host();
+        using var host = new Host(direct:true) { ServerId = Host.Identity([1,2,3]) };
+        host.DirectUnavailable();
         using var listener = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
         var server = host.Advertise(listener, timeout.Token);
         using var socket = new UdpClient(0);
@@ -398,6 +420,14 @@ public class SessionTests
         var packet = await socket.ReceiveAsync(timeout.Token);
         Assert.Equal(endpoint, packet.RemoteEndPoint);
         Assert.Equal(Environment.MachineName, Discovery.ParseReply(packet.Buffer));
+        await socket.SendAsync(Encoding.ASCII.GetBytes(Discovery.IdentityQuery), endpoint);
+        var pc = Discovery.ParseHost(endpoint.Address, (await socket.ReceiveAsync(timeout.Token)).Buffer);
+        Assert.Equal(host.ServerId, pc?.Id);
+        Assert.Equal(Environment.MachineName, pc?.Name);
+        var probe = new VideoProbe();
+        await socket.SendAsync(Encoding.ASCII.GetBytes(probe.Query), endpoint);
+        probe.Receive(Encoding.ASCII.GetString((await socket.ReceiveAsync(timeout.Token)).Buffer));
+        Assert.Contains("Direct is unavailable", probe.Error);
         Assert.Null(Discovery.ParseReply("AVTL/1 PC <b>Fake</b>"u8.ToArray()));
         Assert.Null(Discovery.ParseReply("AVTL/1 PC "u8.ToArray()));
         Assert.Null(Discovery.WaitingClient("AVTL/1 WAIT mock.client"u8.ToArray()));

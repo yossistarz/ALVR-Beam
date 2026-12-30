@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
@@ -7,11 +8,29 @@ using System.Text;
 
 namespace Avtl
 {
+    public sealed class DiscoveredPc
+    {
+        public readonly string? Id;
+        public readonly string Name;
+        public readonly IPAddress Address;
+        internal readonly HashSet<IPAddress> Routes = new HashSet<IPAddress>();
+
+        public DiscoveredPc(IPAddress address, string name, string? id = null)
+        {
+            Address = address;
+            Routes.Add(address);
+            Name = name;
+            Id = id;
+        }
+    }
+
     public static class Discovery
     {
         public const int Port = 9946;
         public const string Query = "AVTL/1 DISCOVER";
         public const string Prefix = "AVTL/1 PC ";
+        public const string IdentityQuery = "AVTL/2 DISCOVER";
+        public const string IdentityPrefix = "AVTL/2 PC ";
         public const string Waiting = "AVTL/1 WAIT ";
         public const string Declined = "AVTL/1 DECLINE ";
         public const string View = "AVTL/1 VIEW";
@@ -57,6 +76,41 @@ namespace Avtl
                 if (!char.IsLetterOrDigit(c) && c != '-' && c != '_') return null;
             return name;
         }
+
+        public static DiscoveredPc? ParseHost(IPAddress address, byte[] reply)
+        {
+            if (reply.Length > 112) return null;
+            string text = Encoding.UTF8.GetString(reply);
+            string? id = null;
+            if (text.StartsWith(IdentityPrefix, StringComparison.Ordinal))
+            {
+                var parts = text.Substring(IdentityPrefix.Length).Split(' ');
+                if (parts.Length != 2 || !Guid.TryParseExact(parts[0], "N", out var parsed) ||
+                    parsed == Guid.Empty || parts[0].Length != 32) return null;
+                id = parsed.ToString("N");
+                reply = Encoding.UTF8.GetBytes(Prefix + parts[1]);
+            }
+            var name = ParseReply(reply);
+            return name == null ? null : new DiscoveredPc(address, name, id);
+        }
+
+        public static bool AddHost(List<DiscoveredPc> hosts, DiscoveredPc pc)
+        {
+            // An older Streamer only supplies an address. Upgrade its row on a v2 reply.
+            int index = hosts.FindIndex(h => h.Routes.Contains(pc.Address));
+            if (index >= 0 && (pc.Id == null || hosts[index].Id != null)) return false;
+            var known = pc.Id == null ? null : hosts.Find(h => h.Id == pc.Id);
+            if (known != null)
+            {
+                if (known.Routes.Count < 16) known.Routes.Add(pc.Address);
+                if (index < 0) return false;
+                hosts.RemoveAt(index);
+            }
+            else if (index >= 0) hosts[index] = pc;
+            else if (hosts.Count < 8) hosts.Add(pc);
+            else return false;
+            return true;
+        }
     }
 
     // Read-only status on the discovery port. A probe cannot change PC settings or grant trust.
@@ -64,7 +118,7 @@ namespace Avtl
     {
         const string Prefix = "AVTL/1 VIDEO ";
         public const int MaxEyeWidth = 1920;
-        public const string Waiting = "WAIT", Busy = "BUSY", Blocked = "BLOCKED";
+        public const string Waiting = "WAIT", Busy = "BUSY", Blocked = "BLOCKED", Unavailable = "UNAVAILABLE";
         public readonly string Query = Prefix + Guid.NewGuid().ToString("N");
         readonly string? previous;
         public bool Retrying => previous != null;
@@ -91,7 +145,8 @@ namespace Avtl
         {
             if (!reply.StartsWith(Query+" ",StringComparison.Ordinal) || reply.Length > 112) return;
             string status = reply.Substring(Query.Length+1);
-            if (status == Blocked) Error = "Check video compatibility in ALVR Beam Streamer on the PC.";
+            if (status == Unavailable) Error = "Direct is unavailable. Check the startup message in ALVR Beam Streamer on the PC.";
+            else if (status == Blocked) Error = "Check video compatibility in ALVR Beam Streamer on the PC.";
             else if (status == Busy && !Retrying) Error = "ALVR is busy. Disconnect the other headset and retry.";
             else if (status != Waiting && status != Busy)
             {

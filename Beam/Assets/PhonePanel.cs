@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Net;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
@@ -45,9 +44,10 @@ namespace Avtl
         readonly Action scan, end, recenter, audio;
         readonly Action<string> glasses;
         Action connectAnyway;
-        readonly Action<IPAddress> connect;
+        readonly Action<DiscoveredPc> connect;
         readonly OverlayState visibility;
-        readonly List<KeyValuePair<IPAddress,string>> hosts = new List<KeyValuePair<IPAddress,string>>();
+        readonly List<DiscoveredPc> hosts = new List<DiscoveredPc>();
+        DiscoveredPc selected;
         bool searching, manual, running, live, muted, privacy, glassesOnly;
         string address, client, status, error, entered = "";
         int index;
@@ -67,7 +67,7 @@ namespace Avtl
         BeamInput input;
         readonly Sprite rounded;
 
-        public PhonePanel(Action scan, Action<IPAddress> connect, Action end, Action recenter, Action audio,
+        public PhonePanel(Action scan, Action<DiscoveredPc> connect, Action end, Action recenter, Action audio,
             OverlayState visibility, Action<string> glasses = null)
         {
             this.glasses = glasses;
@@ -382,10 +382,9 @@ namespace Avtl
         {
             if (pc != null) return;
             pc = new AndroidJavaClass("com.avtl.beam.PcControls");
-            string name = hosts.Find(host => host.Key.ToString() == address).Value ?? address;
             using (var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
             using (var activity = player.GetStatic<AndroidJavaObject>("currentActivity"))
-                pc.CallStatic("open",activity,address,name,tracking.text,input.Hands,input.SupportsHands,
+                pc.CallStatic("open",activity,address,selected.Name,selected.Id ?? "",tracking.text,input.Hands,input.SupportsHands,
                     muted,input.LowPointer ? 0 : 1,(int)visibility.Mode,(int)Warp,visibility.ShowTargets ? 0 : 1);
         }
 #else
@@ -475,7 +474,7 @@ namespace Avtl
         }
 #endif
 
-        public void ShowHosts(Dictionary<IPAddress,string> list, bool scanning)
+        public void ShowHosts(List<DiscoveredPc> list, bool scanning)
         {
             searching = scanning;
             hosts.Clear();
@@ -485,7 +484,7 @@ namespace Avtl
         }
 
         public void UpdateConnection(string device, Tracking mode, bool active, bool streaming,
-            bool silent, string ip, string hostname, string current, string fault, Action fallback = null)
+            bool silent, DiscoveredPc pc, string hostname, string current, string fault, Action fallback = null)
         {
             tracking.text = mode == Tracking.None ? "Connect glasses  /  Waiting for tracking" :
                 device + (mode == Tracking.Position ? "  /  6DoF" : "  /  3DoF");
@@ -496,7 +495,8 @@ namespace Avtl
             live = streaming;
             if (!live) glassesOnly = false;
             muted = silent;
-            address = ip;
+            selected = pc;
+            address = pc?.Address.ToString();
             client = hostname;
             status = current;
             error = fault;
@@ -530,7 +530,7 @@ namespace Avtl
             {
                 Label(panel, "Unable to stream", 0, -340, 50, Ink, true);
                 Label(panel, error, 0, -90, 29, Muted, false, 630, 350);
-                if (address != null) Button("Retry " + address, 190, () => connect(IPAddress.Parse(address)), true);
+                if (selected != null) Button("Retry " + address, 190, () => connect(selected), true);
                 if (connectAnyway != null) Button("Connect anyway", 324, connectAnyway);
                 Button("Back to PCs", connectAnyway == null ? 324 : 458, end);
                 return;
@@ -563,10 +563,10 @@ namespace Avtl
                 input.characterLimit = 15;
                 input.text = entered;
                 input.onValueChanged.AddListener(value => entered = value);
-                var hint = Label(panel, "Use the IPv4 address on your PC.", 0, -80, 28, Muted);
+                var hint = Label(panel, "Use your PC's Wi-Fi or VPN IPv4 address.", 0, -80, 28, Muted);
                 Button("Connect", 60, () =>
                 {
-                    if (Discovery.TryAddress(entered, out var ip)) connect(ip);
+                    if (Discovery.TryAddress(entered, out var ip)) connect(new DiscoveredPc(ip, ip.ToString()));
                     else hint.text = "Enter a valid IPv4 address.";
                 }, true);
                 Button("Back", 190, () => { manual = false; Draw(); });
@@ -575,20 +575,21 @@ namespace Avtl
             Label(panel, "Connect to your PC", 0, -402, 52, Ink, true);
             if (hosts.Count == 0)
             {
-                Label(panel, searching ? "Looking for ALVR Beam Streamer..." : "No PC found. Open ALVR Beam Streamer or enter your PC address.", 0, -150, 32, Muted, false, 580, 230);
+                Label(panel, searching ? "Looking for PCs on Wi-Fi..." : "No local PC found. Open ALVR Beam Streamer. For Tailscale, enter the PC's VPN address.", 0, -150, 32, Muted, false, 580, 230);
             }
             else
             {
                 var host = hosts[index];
 #if AVTL_REPLAY
-                Debug.Log($"[AVTL REPLAY] discovered {host.Key} {Screen.width} {Screen.height}");
+                Debug.Log($"[AVTL REPLAY] discovered {host.Address} {Screen.width} {Screen.height}");
 #endif
-                Label(panel, "Available on your network", 0, -310, 28, Muted);
+                Label(panel, $"Local PC {index + 1} of {hosts.Count}", 0, -310, 28, Muted);
                 Card("PC",0,-173,612,164);
-                Label(panel, host.Value, 0, -205, 36, Ink, true);
-                Label(panel, host.Key.ToString(), 0, -137, 28, Muted);
+                Label(panel, host.Name, 0, -205, 36, Ink, true);
+                string id = host.Id == null ? "" : "  /  ID " + host.Id.Substring(0, 8);
+                Label(panel, host.Address + id, 0, -137, 28, Muted);
                 if (hosts.Count > 1) Button("Next PC", -35, () => { index = (index + 1) % hosts.Count; Draw(); });
-                Button("Connect", 82, () => connect(host.Key), true);
+                Button("Connect", 82, () => connect(host), true);
             }
             Button("Enter IP manually", 210, () => { manual = true; Draw(); }, hosts.Count == 0);
             Button("Scan again", 340, () => { scan(); }, false, -157, 298);

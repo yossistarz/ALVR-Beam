@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -32,6 +33,10 @@ public sealed class Host : IDisposable
     public event Action<string>? VideoStatus;
     public bool IsStreaming(IPAddress ip) => ip.Equals(streamingPeer);
     public volatile bool GameActive;
+    public string? ServerId { get; set; }
+    internal static string Identity(byte[] certificate) =>
+        Convert.ToHexStringLower(SHA256.HashData(SHA256.HashData(certificate)).AsSpan(0, 16));
+    public void DirectUnavailable() => SetVideoStatus(VideoProbe.Unavailable, "Direct is not running.");
 
     public event Action<Client[]>? Clients;
     public event Action<Performance>? Metrics;
@@ -60,6 +65,8 @@ public sealed class Host : IDisposable
     {
         advertiser = udp;
         var query = Encoding.ASCII.GetBytes(Discovery.Query);
+        var identify = Encoding.ASCII.GetBytes(Discovery.IdentityQuery);
+        var identity = Encoding.UTF8.GetBytes(Discovery.IdentityPrefix + ServerId + " " + Environment.MachineName);
         var view = Encoding.ASCII.GetBytes(Discovery.View);
         var reply = Encoding.UTF8.GetBytes(Discovery.Prefix + Environment.MachineName);
         long nextRefresh = 0;
@@ -68,6 +75,8 @@ public sealed class Host : IDisposable
             var request = await udp.ReceiveAsync(stop).ConfigureAwait(false);
             if (request.Buffer.AsSpan().SequenceEqual(query))
                 await udp.SendAsync(reply, request.RemoteEndPoint, stop).ConfigureAwait(false);
+            else if (ServerId != null && request.Buffer.AsSpan().SequenceEqual(identify))
+                await udp.SendAsync(identity, request.RemoteEndPoint, stop).ConfigureAwait(false);
             else if (VideoProbe.Request(request.Buffer) is string probe)
             {
                 var snapshot = video;
@@ -75,7 +84,7 @@ public sealed class Host : IDisposable
                 // A reconnect can precede ALVR's disconnect notification. Wait for
                 // teardown instead of rejecting the same Beam or admitting a second peer.
                 bool returning = direct && snapshot.Status == VideoProbe.Busy && IsStreaming(request.RemoteEndPoint.Address);
-                bool stale = now - snapshot.ReceivedAt > 2500 &&
+                bool stale = snapshot.Status != VideoProbe.Unavailable && now - snapshot.ReceivedAt > 2500 &&
                     (snapshot.Status == VideoProbe.Busy ? returning : snapshot.Status != VideoProbe.Waiting || direct);
                 string status = stale || returning ? VideoProbe.Waiting : snapshot.Status;
                 await udp.SendAsync(Encoding.ASCII.GetBytes(probe + " " + status),request.RemoteEndPoint,stop)

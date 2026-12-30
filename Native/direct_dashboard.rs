@@ -254,6 +254,8 @@ struct Dashboard {
     rate: u32,
     size: (u32, u32),
     adapters: Vec<(u32, String)>,
+    host: String,
+    clients: Vec<(String, bool)>,
     tab: usize,
     video: SettingControl,
     bitrate: SettingControl,
@@ -371,6 +373,9 @@ impl Dashboard {
             values: Value::Null,
             rate: 0,
             size: (0, 0),
+            host: std::env::var("ALVR_BEAM_HOST_DETAILS")
+                .unwrap_or_else(|_| "See ALVR Beam Streamer for host addresses.".into()),
+            clients: Vec::new(),
             adapters: std::env::args()
                 .skip(1)
                 .filter_map(|arg| {
@@ -407,6 +412,7 @@ impl eframe::App for Dashboard {
             match event {
                 None => {
                     self.values = Value::Null;
+                    self.clients.clear();
                     self.rate = 0;
                     self.has_stats = false;
                     self.depth_drag = None;
@@ -417,6 +423,12 @@ impl eframe::App for Dashboard {
                     self.stats = statistics::StatisticsTab::new();
                 }
                 Some(EventType::Session(s)) => {
+                    self.clients = s
+                        .client_connections
+                        .iter()
+                        .map(|(id, client)| (id.clone(), client.trusted))
+                        .collect();
+                    self.clients.sort_by_key(|(_, trusted)| *trusted);
                     self.values = json!(s.session_settings);
                     self.size = (
                         s.openvr_config.eye_resolution_width,
@@ -471,7 +483,7 @@ impl Dashboard {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("ALVR  /  Direct").size(19.).strong());
                     ui.add_space(9.);
-                    for (i, name) in ["Video", "Audio", "Statistics"].iter().enumerate() {
+                    for (i, name) in ["Video", "Audio", "Statistics", "Connections"].iter().enumerate() {
                         ui.selectable_value(&mut self.tab, i, *name);
                     }
                     if self.rate > 0 {
@@ -484,6 +496,9 @@ impl Dashboard {
                         );
                     }
                 });
+                if self.clients.iter().any(|(_, trusted)| !trusted) {
+                    hint(ui, "New client: match the ID in ALVR Beam Streamer and choose Trust & connect.");
+                }
                 ui.separator();
                 if self.tab == 2 {
                     // ALVR's StatisticsTab owns its scroll area.
@@ -500,7 +515,18 @@ impl Dashboard {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.set_max_width((ui.available_width() - 12.).max(1.));
-                        if self.values.is_null() {
+                        if self.tab == 3 {
+                            ui.heading("Host details");
+                            ui.label(&self.host);
+                            hint(ui, "Addresses at launch. See ALVR Beam Streamer for live changes.");
+                            ui.separator();
+                            ui.heading("Direct clients");
+                            hint(ui, "Scan on the same Wi-Fi or enter this PC's VPN IPv4 address on the Beam. Approve new IDs in ALVR Beam Streamer.");
+                            for (id, trusted) in &self.clients {
+                                let status = if *trusted { "Trusted" } else { "Not trusted" };
+                                ui.label(format!("{id}  /  {status}"));
+                            }
+                        } else if self.values.is_null() {
                             hint(ui, "Waiting for ALVR Beam Streamer in Direct mode.");
                             if self.tab == 1 {
                                 microphone_setup(ui);

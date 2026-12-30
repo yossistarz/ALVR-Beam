@@ -723,7 +723,7 @@ final class RemotePanel extends LinearLayout {
         text(list,name,18,WHITE,-1,22);
         String code = pc.code();
         if (on) {
-            text(list,"Paired. Physical devices and phone controls work while this stream is in focus. To forget the pairing, select Unpair input in ALVR Beam Streamer on your PC.",15,GRAY,-1,16);
+            text(list,"Paired. Physical devices and phone controls work while this stream is in focus. Unpair all input in ALVR Beam Streamer removes all Beam input pairings on that PC.",15,GRAY,-1,16);
             primary("Pause PC input",() -> { pc.toggle(); go(returnPage); });
         } else if (pc.busy()) {
             if (code == null) text(list,"Connecting to ALVR Beam Streamer...",15,GRAY,-1,16);
@@ -738,8 +738,8 @@ final class RemotePanel extends LinearLayout {
             }
         } else {
             text(list,pc.status().replace('\n',' '),15,GRAY,-1,16);
-            if (!pc.paired()) text(list,"Make sure ALVR Beam Streamer is running. If it remembers a different device, unpair it on the PC first.",14,GRAY,-1,16);
-            primary(pc.needsReset() ? "Reset local pairing" : pc.paired() ? "Resume PC input" : "Pair again",
+            if (!pc.paired()) text(list,"Open ALVR Beam Streamer on this PC and compare both codes. Your other PC pairings will be kept.",14,GRAY,-1,16);
+            primary(pc.needsReset() ? "Pair this PC" : pc.paired() ? "Resume PC input" : "Pair again",
                 () -> { pc.toggle(); drawPage(); });
         }
         button(this,on ? "Done" : "Cancel",48,10,() -> {
@@ -761,7 +761,7 @@ final class RemotePanel extends LinearLayout {
     private void updateResume() {
         boolean missing = !pc.connected() || !accessibility() || !Settings.canDrawOverlays(activity);
         gear.setCompoundDrawables(null,glyph(4,missing ? ORANGE : WHITE),null,null);
-        resumeButton.setVisibility(!pc.connected() && pc.paired() ? VISIBLE : GONE);
+        resumeButton.setVisibility(!pc.connected() && (pc.paired() || pc.needsReset()) ? VISIBLE : GONE);
         resumeButton.setEnabled(!pc.busy());
         resumeButton.setText(pc.needsReset() ? "Review PC pairing" : pc.busy() ?
             "Connecting keyboard & mouse..." : pc.retrying() ? "Reconnecting input · Retry now" :

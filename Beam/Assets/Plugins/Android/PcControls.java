@@ -43,7 +43,10 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     private final Activity activity;
     private final InputManager devices;
     private final String host;
-    private final AtomicFile pairing;
+    private final String serverId;
+    private final InputPairings pairings;
+    private volatile File pairedPc;
+    private volatile boolean paired;
     private final ConcurrentLinkedQueue<String> actions = new ConcurrentLinkedQueue<>();
     private volatile long stick;
     private volatile int selectedMic;
@@ -52,7 +55,8 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     private final RemotePanel panel;
     private volatile String status = "Pair PC input";
     private volatile Link link;
-    private boolean enabled = true, background;
+    private volatile boolean enabled = true;
+    private boolean background;
     private volatile boolean resetRequired;
     private final ResumePolicy resume = new ResumePolicy();
     private final Runnable retry = this::resumePaired;
@@ -64,18 +68,18 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     private boolean eager;
     private final MouseBatch.Pulses pulses = new MouseBatch.Pulses();
 
-    private PcControls(Activity activity, String host, String name, String tracking,
+    private PcControls(Activity activity, String host, String name, String serverId, String tracking,
                        boolean hands, boolean supported, boolean muted, int height, int overlay, int warp, int targets) {
         super(activity);
         this.activity = activity;
         this.host = host;
+        this.serverId = serverId;
         devices = activity.getSystemService(InputManager.class);
-        pairing = new AtomicFile(new File(activity.getNoBackupFilesDir(), "avtl-input-" + host));
-        enabled = !activity.getSharedPreferences("pc-input", 0).getBoolean(host, false);
+        pairings = new InputPairings(activity.getNoBackupFilesDir());
+        paired = pairings.canResume(serverId);
         android.content.SharedPreferences remote = activity.getSharedPreferences("remote",0);
         prediction = remote.getInt("prediction",MouseBatch.STRONG);
         eager = remote.getBoolean("eager",true);
-        if (!enabled) status = "PC input: Off";
         panel = new RemotePanel(this, activity, name, tracking, hands, supported, muted, height, overlay, warp, targets);
         addView(panel, new LayoutParams(-1, -1));
         setOnApplyWindowInsetsListener((view, insets) -> {
@@ -88,11 +92,11 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
         });
     }
 
-    public static void open(Activity activity, String host, String name, String tracking,
+    public static void open(Activity activity, String host, String name, String serverId, String tracking,
                             boolean hands, boolean supported, boolean muted, int height, int overlay, int warp, int targets) {
         activity.runOnUiThread(() -> {
             if (current != null) current.detach();
-            current = new PcControls(activity, host, name, tracking, hands, supported, muted, height, overlay, warp, targets);
+            current = new PcControls(activity, host, name, serverId, tracking, hands, supported, muted, height, overlay, warp, targets);
             activity.addContentView(current, new ViewGroup.LayoutParams(-1, -1));
             current.panel.startInput();
             current.panel.drawPage();
@@ -228,7 +232,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     }
 
     String status() { return status; }
-    boolean paired() { return pairing.getBaseFile().exists(); }
+    boolean paired() { return paired; }
     boolean busy() { return link != null && !link.ready; }
     boolean needsReset() { return resetRequired; }
     boolean retrying() { return resume.delay != 0; }
@@ -267,23 +271,26 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
 
     void toggle() {
         cancelResume();
-        if (resetRequired) {
-            pairing.delete();
-            resetRequired = false;
-            status = "Pair PC input";
-            return;
-        }
+        resetRequired = false;
         enabled = link == null;
-        if (enabled) begin(!paired());
-        else stopLink("PC input: Off");
-        activity.getSharedPreferences("pc-input", 0).edit().putBoolean(host, !enabled).apply();
+        if (enabled) begin(!paired(), true);
+        else {
+            if (pairedPc != null) rememberPause(pairedPc, true);
+            stopLink("PC input: Off");
+        }
+    }
+
+    private void rememberPause(File record, boolean paused) {
+        activity.getSharedPreferences("pc-input", 0).edit()
+            .putBoolean(InputPairings.preference(record), paused).apply();
     }
 
     void resumeNow() {
         if (current != this || !paired() || resetRequired || link != null) return;
         enabled = true;
-        activity.getSharedPreferences("pc-input", 0).edit().putBoolean(host,false).apply();
-        restartResume();
+        cancelResume();
+        if (mayResume()) begin(false, true);
+        panel.inputChanged();
     }
 
     public static void close() {
@@ -336,14 +343,14 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     private void resumePaired() {
         removeCallbacks(retry);
         if (!mayResume()) return;
-        begin(false);
+        begin(false, false);
         panel.inputChanged();
     }
 
-    private void begin(boolean first) {
+    private void begin(boolean first, boolean explicit) {
         if (current != this || background || link != null || !activity.hasWindowFocus()) return;
         status = first ? "Cancel pairing" : "Connecting...";
-        link = new Link(first);
+        link = new Link(first, explicit);
         link.start();
     }
 
@@ -619,16 +626,18 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
         final ArrayBlockingQueue<byte[]> events = new ArrayBlockingQueue<>(1024);
         final CountDownLatch consent = new CountDownLatch(1);
         volatile String code;
-        final boolean first;
+        final boolean first, explicit;
         volatile boolean ready;
         boolean motion, zoom, presence;
 
-        Link(boolean first) {
+        Link(boolean first, boolean explicit) {
             super("AVTL-PC-input");
             this.first = first;
+            this.explicit = explicit;
         }
 
         private void save(byte[] pin, byte[] secret) throws IOException {
+            AtomicFile pairing = new AtomicFile(pairings.target(pin));
             FileOutputStream out = pairing.startWrite();
             try {
                 out.write(pin);
@@ -643,18 +652,10 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
         @Override public void run() {
             String failure = "Retry input\nPC input disconnected";
             boolean retryable = false;
+            byte[] secret = null;
             try {
-                byte[] saved = first ? null : pairing.readFully();
-                if (saved != null && saved.length != 64) {
-                    resetRequired = true;
-                    failure = "Reset pairing\nInvalid saved pairing";
-                    return;
-                }
-                byte[] known = first ? null : Arrays.copyOf(saved, 32);
-                byte[] secret = first ? new byte[32] : Arrays.copyOfRange(saved, 32, 64);
-                if (first) new SecureRandom().nextBytes(secret);
                 SSLContext tls = SSLContext.getInstance("TLS");
-                tls.init(null, new TrustManager[]{new PinnedHost(known)}, null);
+                tls.init(null, new TrustManager[]{new PinnedHost(first ? null : pairings)}, null);
                 retryable = !first;
                 socket.connect(new InetSocketAddress(host, 9946), 4000);
                 socket.setTcpNoDelay(true);
@@ -669,7 +670,24 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
                     motion = zoom || MouseBatch.PROTOCOL.equals(channel.getApplicationProtocol());
                     byte[] certificate = channel.getSession().getPeerCertificates()[0].getEncoded();
                     MessageDigest sha = MessageDigest.getInstance("SHA-256");
-                    if (first && link == this) {
+                    byte[] pin = sha.digest(certificate);
+                    if (!serverId.isEmpty() && !InputPairings.serverId(pin).equals(serverId))
+                        throw new CertificateException("Unexpected server ID");
+                    File record = pairings.find(pin);
+                    if (link != this) return;
+                    boolean enrolling = record == null;
+                    if (enrolling && !first) throw new CertificateException("Unknown PC");
+                    pairedPc = record;
+                    if (!enrolling && !explicit && activity.getSharedPreferences("pc-input", 0)
+                            .getBoolean(InputPairings.preference(record), false)) {
+                        enabled = false;
+                        retryable = false;
+                        failure = "PC input: Off";
+                        return;
+                    }
+                    secret = enrolling ? new byte[32] : InputPairings.secret(record, pin);
+                    if (enrolling) {
+                        new SecureRandom().nextBytes(secret);
                         sha.update(certificate);
                         byte[] fingerprint = sha.digest(secret);
                         StringBuilder display = new StringBuilder();
@@ -678,10 +696,10 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
                         post(() -> { if (link == this) panel.inputChanged(); });
                     }
                     DataOutputStream out = new DataOutputStream(channel.getOutputStream());
-                    out.writeByte(first ? 1 : 2);
+                    out.writeByte(enrolling ? 1 : 2);
                     out.write(secret);
                     out.flush();
-                    if (first) {
+                    if (enrolling) {
                         if (!consent.await(90, TimeUnit.SECONDS) || link != this) {
                             failure = "Pair PC input\nPairing expired";
                             return;
@@ -689,18 +707,29 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
                         out.writeByte(1);
                         out.flush();
                     }
-                    channel.setSoTimeout(first ? 93000 : 5000);
+                    channel.setSoTimeout(enrolling ? 93000 : 5000);
                     int reply = channel.getInputStream().read();
                     if (reply != 1) {
-                        retryable = !first && reply == -1;
-                        if (reply == 0 && !first) pairing.delete();
+                        retryable = !enrolling && reply == -1;
+                        if (reply == 0 && !enrolling && link == this) {
+                            new AtomicFile(record).delete();
+                            pairedPc = null;
+                            paired = false;
+                        }
                         failure = reply == 0 ? "Pair PC input\nCheck pairing on ALVR Beam Streamer" : "Retry input\nPC input unavailable";
                         return;
                     }
                     if (link != this) return;
-                    if (first) save(sha.digest(certificate), secret);
+                    if (enrolling || !record.equals(pairings.target(pin))) {
+                        save(pin, secret);
+                        pairedPc = pairings.target(pin);
+                        if (record != null) new AtomicFile(record).delete();
+                    }
+                    paired = true;
+                    if (explicit) rememberPause(pairedPc, false);
                     retryable = true;
                     Arrays.fill(secret, (byte)0);
+                    secret = null;
                     ready = true;
                     post(() -> {
                         if (link != this || current != PcControls.this) return;
@@ -732,11 +761,14 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
                     if (ResumePolicy.identityFailure(e)) {
                         retryable = false;
                         resetRequired = !first;
-                        failure = first ? "Pair PC input\nTLS unavailable" : "Reset pairing\nCheck the PC identity";
+                        paired = false;
+                        pairedPc = null;
+                        failure = first ? "Pair PC input\nTLS unavailable" : "PC identity not recognized. Verify this PC before pairing.";
                     } else if (e instanceof GeneralSecurityException) retryable = false;
                     Log.w("AVTL", "PC input unavailable: " + e.getClass().getSimpleName());
                 }
             } finally {
+                if (secret != null) Arrays.fill(secret, (byte)0);
                 ready = false;
                 try { socket.close(); }
                 catch (IOException e) { Log.w("AVTL", "Input socket close failed", e); }
@@ -750,8 +782,8 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     // Only an explicit Pair action may see a new self-signed certificate. A
     // resume must match the certificate approved on the two device screens.
     private static final class PinnedHost implements X509TrustManager {
-        final byte[] pin;
-        PinnedHost(byte[] pin) { this.pin = pin; }
+        final InputPairings trusted;
+        PinnedHost(InputPairings trusted) { this.trusted = trusted; }
         public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
         public void checkClientTrusted(X509Certificate[] c, String type) throws CertificateException {
             throw new CertificateException("Server only");
@@ -761,9 +793,9 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
             chain[0].checkValidity();
             try {
                 chain[0].verify(chain[0].getPublicKey());
-                if (pin != null && !MessageDigest.isEqual(pin, MessageDigest.getInstance("SHA-256").digest(chain[0].getEncoded())))
+                if (trusted != null && trusted.find(MessageDigest.getInstance("SHA-256").digest(chain[0].getEncoded())) == null)
                     throw new CertificateException("PC identity changed");
-            } catch (GeneralSecurityException e) { throw new CertificateException(e); }
+            } catch (GeneralSecurityException | IOException e) { throw new CertificateException(e); }
         }
     }
 }

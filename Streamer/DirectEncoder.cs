@@ -203,6 +203,15 @@ internal sealed class DirectNvenc : IDisposable
 
 internal sealed class DirectEncoder : IDisposable
 {
+    internal static string? FindFFmpeg(string folder, string? configured, string? path)
+    {
+        if (!string.IsNullOrWhiteSpace(configured))
+            return Path.IsPathFullyQualified(configured) && File.Exists(configured) ? configured : null;
+        return new[] { folder, Path.Combine(folder, "FFmpeg", "bin") }
+            .Concat((path ?? "").Split(Path.PathSeparator)).Where(Path.IsPathFullyQualified)
+            .Select(p => Path.Combine(p, "ffmpeg.exe")).FirstOrDefault(File.Exists);
+    }
+
     // A pipe encoder cannot be reconfigured in place. Drain the old stream
     // before the next IDR so queued stamps and their depth remain paired.
     internal sealed class FixedRate(string executable,int width,int height,int fps,string encoder,

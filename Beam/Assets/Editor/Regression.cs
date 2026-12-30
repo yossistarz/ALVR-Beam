@@ -30,7 +30,8 @@ namespace Avtl
             int viewResets = 0;
             var panel = new PhonePanel(null, null, null, () => viewResets++, null, new OverlayState());
             panel.SetInput(controls);
-            panel.UpdateConnection("Test", Tracking.Position, true, true, false, "test", "test", "Streaming", null);
+            panel.UpdateConnection("Test", Tracking.Position, true, true, false,
+                new DiscoveredPc(System.Net.IPAddress.Loopback, "test"), "test", "Streaming", null);
             var canvas = GameObject.Find("Beam Pro");
             var events = GameObject.Find("Touch");
             try
@@ -110,7 +111,8 @@ namespace Avtl
         {
             bool chosen = false;
             var panel = new PhonePanel(null,null,null,null,null,new OverlayState());
-            panel.UpdateConnection("Test",Tracking.Rotation,false,false,false,"192.0.2.1",null,null,
+            panel.UpdateConnection("Test",Tracking.Rotation,false,false,false,
+                new DiscoveredPc(System.Net.IPAddress.Parse("192.0.2.1"),"test"),null,null,
                 "No compatibility reply.",() => chosen = true);
             var canvas = GameObject.Find("Beam Pro");
             var events = GameObject.Find("Touch");

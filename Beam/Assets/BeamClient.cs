@@ -14,7 +14,7 @@ namespace Avtl
     {
         readonly Eye[] eyes = new Eye[2];
         readonly Vector4[] projections = new Vector4[2];
-        readonly Dictionary<IPAddress, string> hosts = new Dictionary<IPAddress, string>();
+        readonly List<DiscoveredPc> hosts = new List<DiscoveredPc>();
         Camera display;
         Material stereo;
 #if AVTL_FORWARD
@@ -25,7 +25,8 @@ namespace Avtl
         MeshRenderer background;
         PhonePanel phone;
         TextMesh hud;
-        UdpClient scan, approval;
+        ScanSocket scan;
+        UdpClient approval;
         VideoProbe probe;
         string confirmedServer;
         bool retried, offerManual;
@@ -33,7 +34,8 @@ namespace Avtl
         BeamInput input;
         InputOverlay overlay;
         readonly OverlayState visibility = new OverlayState();
-        IPAddress selected;
+        DiscoveredPc selectedPc;
+        IPAddress selected => selectedPc?.Address;
         Tracking mode;
         Quaternion origin = Quaternion.identity, orientation = Quaternion.identity;
         readonly HeadTranslation translation = new HeadTranslation();
@@ -126,7 +128,7 @@ namespace Avtl
         {
             bool running = probe != null || alvr?.Running == true;
             phone.UpdateConnection(device, mode, running, live, alvr?.Muted == true,
-                selected?.ToString(), alvr?.Hostname, status, error, offerManual ? ConnectAnyway : (Action)null);
+                selectedPc, alvr?.Hostname, status, error, offerManual ? ConnectAnyway : (Action)null);
             bool calibrating = live && mode != Tracking.None && input.Calibration != null;
             hud.gameObject.SetActive(!live || mode == Tracking.None || calibrating);
             hud.transform.localPosition = calibrating ? new Vector3(0,.30f,2) : Vector3.forward * 2;
@@ -134,6 +136,61 @@ namespace Avtl
             background.enabled = live && mode != Tracking.None && !calibrating;
             hud.text = "ALVR  /  BEAM\n" + (mode == Tracking.None ? "Check tracking on Beam Pro" :
                 error != null ? "Check Beam Pro" : running ? status : "Choose a PC on Beam Pro");
+        }
+
+        sealed class ScanSocket : IDisposable
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            readonly AndroidJavaObject socket;
+
+            public ScanSocket()
+            {
+                using var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
+                using var activity = player.GetStatic<AndroidJavaObject>("currentActivity");
+                socket = new AndroidJavaObject("com.avtl.beam.WifiDiscovery", activity, Discovery.Port);
+            }
+
+            public void Send(string query) => socket.Call("send", query);
+
+            public bool Poll(out DiscoveredPc pc)
+            {
+                pc = null;
+                string packet = socket.Call<string>("poll");
+                if (packet == null) return false;
+                int split = packet.IndexOf(' ');
+                if (split > 0 && Discovery.TryAddress(packet.Substring(0, split), out var address))
+                    pc = Discovery.ParseHost(address, Encoding.UTF8.GetBytes(packet.Substring(split + 1)));
+                return true;
+            }
+
+            public void Dispose()
+            {
+                try { socket.Call("close"); }
+                catch (AndroidJavaException) { }
+                socket.Dispose();
+            }
+#else
+            readonly UdpClient socket = new UdpClient(0) { EnableBroadcast = true };
+
+            public void Send(string text)
+            {
+                var query = Encoding.ASCII.GetBytes(text);
+                socket.Send(query, query.Length, new IPEndPoint(IPAddress.Broadcast, Discovery.Port));
+            }
+
+            public bool Poll(out DiscoveredPc pc)
+            {
+                pc = null;
+                if (socket.Available == 0) return false;
+                IPEndPoint sender = null;
+                var packet = socket.Receive(ref sender);
+                if (sender.Port == Discovery.Port && Discovery.TryAddress(sender.Address.ToString(), out var address))
+                    pc = Discovery.ParseHost(address, packet);
+                return true;
+            }
+
+            public void Dispose() => socket.Dispose();
+#endif
         }
 
         void Scan()
@@ -145,12 +202,15 @@ namespace Avtl
             error = null;
             try
             {
-                scan = new UdpClient(0) { EnableBroadcast = true };
+                scan = new ScanSocket();
                 scanEnd = Time.unscaledTime + 3;
                 nextScan = 0;
                 phone.ShowHosts(hosts, true);
             }
-            catch (SocketException e) { Fail("Discovery unavailable: " + e.Message); }
+            catch (Exception e) when (e is SocketException || e is AndroidJavaException)
+            {
+                phone.ShowHosts(hosts, false);
+            }
         }
 
         void Discover()
@@ -161,20 +221,14 @@ namespace Avtl
                 float now = Time.unscaledTime;
                 if (now >= nextScan)
                 {
-                    var query = Encoding.ASCII.GetBytes(Discovery.Query);
-                    scan.Send(query, query.Length, new IPEndPoint(IPAddress.Broadcast, Discovery.Port));
+                    scan.Send(Discovery.IdentityQuery);
+                    scan.Send(Discovery.Query);
                     nextScan = now + 1;
                 }
-                for (int n = 0; n < 8 && scan.Available > 0; n++)
+                for (int n = 0; n < 8 && scan.Poll(out var pc); n++)
                 {
-                    IPEndPoint sender = null;
-                    string name = Discovery.ParseReply(scan.Receive(ref sender));
-                    if (name == null || sender.Port != Discovery.Port || !Discovery.TryAddress(sender.Address.ToString(), out _)) continue;
-                    if (hosts.Count < 8 && !hosts.ContainsKey(sender.Address))
-                    {
-                        hosts.Add(sender.Address, name);
+                    if (pc != null && Discovery.AddHost(hosts, pc))
                         phone.ShowHosts(hosts, true);
-                    }
                 }
                 if (now >= scanEnd)
                 {
@@ -183,12 +237,17 @@ namespace Avtl
                     phone.ShowHosts(hosts, false);
                 }
             }
-            catch (SocketException e) { Fail("Discovery failed: " + e.Message); }
+            catch (Exception e) when (e is SocketException || e is AndroidJavaException)
+            {
+                scan?.Dispose();
+                scan = null;
+                phone.ShowHosts(hosts, false);
+            }
         }
 
-        void Connect(IPAddress ip)
+        void Connect(DiscoveredPc pc)
         {
-            selected = ip;
+            selectedPc = pc;
             retried = false;
             confirmedServer = null;
             CheckVideo();
@@ -217,6 +276,11 @@ namespace Avtl
             {
                 if (now >= nextNotice)
                 {
+                    if (selectedPc.Id == null)
+                    {
+                        byte[] identity = Encoding.ASCII.GetBytes(Discovery.IdentityQuery);
+                        approval.Send(identity,identity.Length,new IPEndPoint(selected,Discovery.Port));
+                    }
                     byte[] data = Encoding.ASCII.GetBytes(probe.Query);
                     approval.Send(data,data.Length,new IPEndPoint(selected,Discovery.Port));
                     nextNotice = now + .5f;
@@ -226,6 +290,11 @@ namespace Avtl
                     IPEndPoint sender = null;
                     byte[] data = approval.Receive(ref sender);
                     if (!sender.Address.Equals(selected) || sender.Port != Discovery.Port || data.Length > 112) continue;
+                    if (selectedPc.Id == null && Discovery.ParseHost(selected, data) is DiscoveredPc pc && pc.Id != null)
+                    {
+                        selectedPc = pc;
+                        continue;
+                    }
                     bool first = !probe.Responded;
                     probe.Receive(Encoding.ASCII.GetString(data));
                     if (probe.Error != null) { Fail(probe.Error); return; }

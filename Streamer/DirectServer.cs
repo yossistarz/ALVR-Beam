@@ -68,7 +68,7 @@ internal sealed class DirectFrameClock
 }
 
 [SupportedOSPlatform("windows")]
-internal sealed class DirectServer(BeamExchange exchange, string ffmpeg, string encoder, Action<string> notice,
+internal sealed class DirectServer(BeamExchange exchange, string? ffmpeg, string encoder, Action<string> notice,
     Func<int,int,byte[]> waitingImage,Func<int> adapterChoice,Func<bool> pacingEnabled,string encoderFile)
 {
     private const string Lib = "beam_server_core";
@@ -301,7 +301,7 @@ internal sealed class DirectServer(BeamExchange exchange, string ffmpeg, string 
             {
                 adapter = DirectGpu.Select(DirectGpu.Available(),choice,card => {
                     if (card.Codec != "NVENC")
-                        return backend != "native" && DirectEncoder.Probe(ffmpeg,card,width*2,height,hz,mbps);
+                        return backend != "native" && ffmpeg != null && DirectEncoder.Probe(ffmpeg,card,width*2,height,hz,mbps);
                     opened = DirectNvenc.TryOpen(width*2,height,hz,mbps,card.Index,settings.Preset,settings.SpatialAQ);
                     return opened != null;
                 });
@@ -313,7 +313,12 @@ internal sealed class DirectServer(BeamExchange exchange, string ffmpeg, string 
         using var native = opened;
         using var pacer = new DirectPacer(hz);
         string codec = adapter?.Codec ?? (backend == "auto" ? "h264_mf" : backend);
-        using var process = native == null ? new DirectEncoder.FixedRate(ffmpeg,width*2,height,hz,codec,Send,adapter?.Index ?? -1) : null;
+        if (native == null && ffmpeg == null)
+        {
+            notice("This encoder needs FFmpeg. Choose native NVENC or put ffmpeg.exe beside the Streamer and restart.");
+            return;
+        }
+        using var process = native == null ? new DirectEncoder.FixedRate(ffmpeg!,width*2,height,hz,codec,Send,adapter?.Index ?? -1) : null;
         exchange.Share(native?.Share() ?? 0);
         bool wasWaiting = true, wasGpu = false;
         int target = mbps*1_000_000, encoderFps = hz;

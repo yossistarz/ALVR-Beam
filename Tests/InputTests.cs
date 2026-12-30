@@ -272,6 +272,15 @@ public class InputTests
             Assert.False(server.Paired);
             approve = true;
             Assert.Equal(1, await Exchange(1, secret));
+            var second = RandomNumberGenerator.GetBytes(32);
+            expected = Convert.ToHexString(SHA256.HashData([.. cert.RawData, .. second]))[..12];
+            approve = false;
+            Assert.Equal(0, await Exchange(1, second));
+            Assert.Equal(0, await Exchange(2, second));
+            Assert.Equal(1, await Exchange(2, secret));
+            approve = true;
+            Assert.Equal(1, await Exchange(1, second));
+            Assert.Equal(1, await Exchange(2, second));
             Assert.Equal(0, await Exchange(2, RandomNumberGenerator.GetBytes(32)));
             Assert.Empty(events);
             Assert.Equal(1, await Exchange(2, secret, true));
@@ -291,6 +300,7 @@ public class InputTests
             Assert.Empty(events);
             server.Forget();
             Assert.Equal(0, await Exchange(2, secret));
+            Assert.Equal(0, await Exchange(2, second));
         }
         finally { File.Delete(path); }
     }

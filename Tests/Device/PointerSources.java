@@ -241,7 +241,42 @@ public final class PointerSources {
             throw new AssertionError("Returning to center or cancelling a slide produced a click");
     }
 
-    public static void main(String[] args) {
+    private static void checkPairings() throws java.io.IOException {
+        java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("beam-pairings");
+        InputPairings pairs = new InputPairings(dir.toFile());
+        byte[] a = new byte[32], b = new byte[32], unknown = new byte[32];
+        b[0] = (byte)0xf2;
+        unknown[0] = 1;
+        java.io.File legacy = dir.resolve("avtl-input-192.0.2.7").toFile();
+        java.io.File other = pairs.target(b);
+        try {
+            java.nio.file.Files.write(legacy.toPath(), ByteBuffer.allocate(64).put(a).put((byte)4).array());
+            java.nio.file.Files.write(other.toPath(), ByteBuffer.allocate(64).put(b).put((byte)5).array());
+            if (!pairs.canResume(InputPairings.serverId(a)) || !pairs.canResume(InputPairings.serverId(b)) ||
+                pairs.canResume(InputPairings.serverId(unknown)) || pairs.find(unknown) != null ||
+                InputPairings.secret(pairs.find(a), a)[0] != 4 || InputPairings.secret(pairs.find(b), b)[0] != 5)
+                throw new AssertionError("PC selection must use the pinned certificate, not the network address");
+            java.nio.file.Files.write(other.toPath(), new byte[64]);
+            if (pairs.find(b) != null || !legacy.equals(pairs.find(a)))
+                throw new AssertionError("A filename cannot establish trust or displace another PC");
+        } finally {
+            java.nio.file.Files.deleteIfExists(legacy.toPath());
+            java.nio.file.Files.deleteIfExists(other.toPath());
+            java.nio.file.Files.delete(dir);
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        byte[] pin = java.security.MessageDigest.getInstance("SHA-256").digest(new byte[]{1,2,3});
+        if (!InputPairings.serverId(pin).equals("19c6197e2140b9d034fb20b9ac7bb753"))
+            throw new AssertionError("Server ID differs from the Windows discovery response");
+        if (!WifiDiscovery.broadcast(java.net.InetAddress.getByName("192.168.4.9"), 23)
+                .equals(java.net.InetAddress.getByName("192.168.5.255")) ||
+            WifiDiscovery.broadcast(java.net.InetAddress.getByName("100.97.1.20"), 24) != null ||
+            WifiDiscovery.broadcast(java.net.InetAddress.getByName("192.168.4.9"), 32) != null ||
+            WifiDiscovery.broadcast(java.net.InetAddress.getByName("2001:db8::1"), 64) != null)
+            throw new AssertionError("Discovery must only use eligible IPv4 subnet broadcasts");
+        checkPairings();
         if (RemotePanel.startMode(1,false) != 0 || RemotePanel.startMode(1,true) != 1 ||
             RemotePanel.startMode(-1,true) != 2 || RemotePanel.startMode(99,false) != 2 ||
             RemotePanel.startMode(3,false) != 3 || RemotePanel.startMode(2,false) != 2)

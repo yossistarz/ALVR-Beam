@@ -7,6 +7,24 @@ namespace Avtl;
 
 public class DirectTests
 {
+    [Fact]
+    public void PortableFFmpegWorksWithoutPathAndRespectsExplicitOverride()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        var bin = folder.CreateSubdirectory(Path.Combine("FFmpeg", "bin"));
+        var bundled = Path.Combine(bin.FullName, "ffmpeg.exe");
+        var configured = Path.Combine(folder.FullName, "custom.exe");
+        try
+        {
+            File.WriteAllBytes(bundled, Array.Empty<byte>());
+            Assert.Equal(bundled, DirectEncoder.FindFFmpeg(folder.FullName, null, null));
+            Assert.Null(DirectEncoder.FindFFmpeg(folder.FullName, configured, null));
+            File.WriteAllBytes(configured, Array.Empty<byte>());
+            Assert.Equal(configured, DirectEncoder.FindFFmpeg(folder.FullName, configured, null));
+        }
+        finally { folder.Delete(true); }
+    }
+
     [Theory]
     [InlineData(1_500_000,5_000_000)]
     [InlineData(24_750_000,24_750_000)]

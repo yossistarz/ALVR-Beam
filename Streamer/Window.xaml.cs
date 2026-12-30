@@ -132,10 +132,12 @@ public partial class StreamerWindow : Window
         host.Metrics += input.SetTiming;
         host.Metrics += m => Statistics.Text = $"{m.Fps} fps     /     {m.Latency:F1} ms total latency     /     {m.Mbps:F1} Mbps";
         Loaded += Start;
+        NetworkChange.NetworkAddressChanged += AddressChanged;
         Closing += async (_, args) =>
         {
             if (stop.IsCancellationRequested) return;
             args.Cancel = true;
+            NetworkChange.NetworkAddressChanged -= AddressChanged;
             heartbeat.Stop();
             StopSession();
             stop.Cancel();
@@ -147,32 +149,62 @@ public partial class StreamerWindow : Window
         };
     }
 
+    private void AddressChanged(object? sender, EventArgs args) => Dispatcher.InvokeAsync(ShowHost);
+
+    private void ShowHost()
+    {
+        Details.Text = $"Host: {Environment.MachineName}";
+        if (host.ServerId != null) Details.Text += $"    /    Server ID: {host.ServerId[..8]}";
+        try
+        {
+            foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces()
+                .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback))
+            {
+                var ips = adapter.GetIPProperties().UnicastAddresses
+                    .Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork).Select(a => a.Address.ToString()).ToArray();
+                if (ips.Length != 0) Details.Text += $"\n{adapter.Name}: {string.Join(", ", ips)}";
+            }
+        }
+        catch (NetworkInformationException) { Details.Text += "\nNetwork addresses unavailable"; }
+    }
+
     private async void Start(object sender, RoutedEventArgs args)
     {
+        try
+        {
+            using var certificate = PcIdentity.Load();
+            host.ServerId = Host.Identity(certificate.RawData);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+        {
+            Notice.Text = "Cannot load the PC identity. Input pairing is unavailable.";
+        }
+        ShowHost();
+        var discovery = Discover();
         if (direct)
         {
-            var binary = Environment.GetEnvironmentVariable("ALVR_BEAM_FFMPEG");
-            if (string.IsNullOrEmpty(binary))
-                binary = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';')
-                    .Where(Path.IsPathFullyQualified).Select(p => Path.Combine(p,"ffmpeg.exe")).FirstOrDefault(File.Exists);
-            if (binary == null || !Path.IsPathFullyQualified(binary) || !File.Exists(binary) ||
-                !File.Exists(Path.Combine(AppContext.BaseDirectory,"beam_server_core.dll")))
+            var configured = Environment.GetEnvironmentVariable("ALVR_BEAM_FFMPEG");
+            var binary = DirectEncoder.FindFFmpeg(AppContext.BaseDirectory, configured, Environment.GetEnvironmentVariable("PATH"));
+            bool missingCore = !File.Exists(Path.Combine(AppContext.BaseDirectory,"beam_server_core.dll"));
+            if (missingCore || (binary == null && (!string.IsNullOrWhiteSpace(configured) ||
+                !DirectGpu.Available().Any(gpu => gpu.Codec == "NVENC"))))
             {
+                host.DirectUnavailable();
+                Service.Text = "Direct  /  Offline";
                 Heading.Text = "Direct is unavailable";
-                Detail.Text = "Build the Direct server and set ALVR_BEAM_FFMPEG to the full path of ffmpeg.exe.";
+                Detail.Text = missingCore ? "beam_server_core.dll is missing. Extract the complete Windows ZIP and restart."
+                    : "Check ALVR_BEAM_FFMPEG or put ffmpeg.exe beside the Streamer, then restart.";
+                try { await discovery; }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
                 return;
             }
             string encoder = Environment.GetEnvironmentVariable("ALVR_BEAM_ENCODER") ?? "auto";
+            if (binary == null) Notice.Text = "FFmpeg not found. Only native NVIDIA NVENC is available.";
             directTask = RunDirect(binary,encoder);
         }
         else if (DashboardCount() > 1) Notice.Text = "Multiple ALVR Dashboards are running. Keep only one open before connecting.";
-        var ips = NetworkInterface.GetAllNetworkInterfaces()
-            .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
-            .SelectMany(n => n.GetIPProperties().UnicastAddresses)
-            .Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork).Select(a => a.Address);
-        Details.Text = $"{Environment.MachineName}     /     {string.Join("     ", ips)}";
         inputTask = ServeInput();
-        try { await Task.WhenAll(Discover(), Watch(), inputTask); }
+        try { await Task.WhenAll(discovery, Watch(), inputTask); }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
     }
 
@@ -183,7 +215,7 @@ public partial class StreamerWindow : Window
         Transport.Text = (direct ? "Direct" : "SteamVR") + "  /  " + state;
     }
 
-    private async Task RunDirect(string binary,string encoder)
+    private async Task RunDirect(string? binary,string encoder)
     {
         try
         {
@@ -323,6 +355,8 @@ public partial class StreamerWindow : Window
     }
     private void ForgetInput(object sender, RoutedEventArgs e)
     {
+        if (MessageBox.Show(this, "Remove keyboard and mouse access for all paired Beams on this PC?",
+            "Unpair all input", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         try { input.Forget(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Notice.Text = ex.Message; }
     }
@@ -442,6 +476,7 @@ public partial class StreamerWindow : Window
             else
             {
                 var info = new ProcessStartInfo(dashboard) { UseShellExecute = false };
+                info.Environment["ALVR_BEAM_HOST_DETAILS"] = Details.Text;
                 foreach (var gpu in DirectGpu.Available())
                     info.ArgumentList.Add($"{gpu.Setting}:{gpu.Name} (GPU {gpu.Index})");
                 try { Process.Start(info)?.Dispose(); }

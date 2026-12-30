@@ -34,6 +34,37 @@ internal sealed class InputServer(
     }
     public bool Paired => File.Exists(pairingFile);
 
+    private byte[] ReadPairings()
+    {
+        if (!Paired) return [];
+        // The original file is a single SHA-256 digest, also a valid one-entry list.
+        var entries = File.ReadAllBytes(pairingFile);
+        if (entries.Length == 0 || entries.Length % SHA256.HashSizeInBytes != 0)
+            throw new InvalidDataException("Invalid input pairings. Unpair input before pairing again.");
+        return entries;
+    }
+
+    private static bool Contains(ReadOnlySpan<byte> entries, ReadOnlySpan<byte> digest)
+    {
+        bool found = false;
+        for (int i = 0; i < entries.Length; i += SHA256.HashSizeInBytes)
+            found |= CryptographicOperations.FixedTimeEquals(entries.Slice(i, SHA256.HashSizeInBytes), digest);
+        return found;
+    }
+
+    private void Remember(byte[] digest)
+    {
+        var entries = ReadPairings();
+        if (Contains(entries, digest)) return;
+        var pending = pairingFile + ".new";
+        try
+        {
+            File.WriteAllBytes(pending, entries.Concat(digest).ToArray());
+            File.Move(pending, pairingFile, true);
+        }
+        finally { File.Delete(pending); }
+    }
+
     public bool Decide(bool allow)
     {
         lock (gate) return decision?.TrySetResult(allow) == true;
@@ -109,12 +140,13 @@ internal sealed class InputServer(
             await tls.ReadExactlyAsync(hello, token);
             var digest = SHA256.HashData(hello.AsSpan(1));
             bool allowed = false;
-            if (hello[0] == 1 && !Paired)
+            if (hello[0] == 1)
             {
                 session.CancelAfter(90000);
                 var consent = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 lock (gate) decision = consent;
                 string code = Convert.ToHexString(SHA256.HashData([.. cert.RawData, .. hello[1..]]))[..12];
+                CryptographicOperations.ZeroMemory(hello);
                 string prompt = $"Beam Pro {address}  ·  {code[..4]} {code[4..8]} {code[8..]}";
                 Status?.Invoke($"{prompt}\nCompare the code and confirm on BOTH screens.", true);
                 var confirmation = new byte[1];
@@ -136,7 +168,7 @@ internal sealed class InputServer(
                     lock (gate)
                     {
                         token.ThrowIfCancellationRequested();
-                        File.WriteAllBytes(pairingFile, digest);
+                        Remember(digest);
                     }
                 }
                 else
@@ -148,9 +180,11 @@ internal sealed class InputServer(
                     return;
                 }
             }
-            else if (hello[0] == 2 && Paired)
-                allowed = CryptographicOperations.FixedTimeEquals(File.ReadAllBytes(pairingFile), digest);
-            CryptographicOperations.ZeroMemory(hello);
+            else
+            {
+                if (hello[0] == 2) allowed = Contains(ReadPairings(), digest);
+                CryptographicOperations.ZeroMemory(hello);
+            }
             allowed &= streaming(address);
             await tls.WriteAsync(new byte[] { allowed ? (byte)1 : (byte)0 }, token);
             if (!allowed) return;
