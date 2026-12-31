@@ -42,6 +42,10 @@ if ($service -notmatch 'canRequestFilterKeyEvents.*0xffffffff' -or
 }
 $zip = [IO.Compression.ZipFile]::OpenRead($apk)
 try {
+    if (Test-Path "$root\Beam\Assets\Plugins\Android\arm64-v8a\libbeam_link.so") {
+        if (!$zip.GetEntry('lib/arm64-v8a/libbeam_link.so').Length) { throw 'Missing Direct networking SDK' }
+        if (!$zip.GetEntry('assets/DirectLink-NOTICES.txt').Length) { throw 'Missing Direct networking notices' }
+    }
     foreach ($path in 'assets/ALVR-LICENSE.txt','assets/bin/Data/UnitySubsystems/XREALXRPlugin/UnitySubsystemsManifest.json',
              'lib/arm64-v8a/libil2cpp.so','lib/arm64-v8a/libXREALXRPlugin.so','lib/arm64-v8a/libavtl.so','lib/arm64-v8a/libalvr_client_core.so') {
         if (!$zip.GetEntry($path).Length) { throw "Missing $path" }

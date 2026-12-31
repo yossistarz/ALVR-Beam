@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <Product>ALVR Beam Streamer</Product>
-    <Version>0.14.3</Version>
+    <Version>0.15.0</Version>
     <AssemblyTitle>ALVR Beam Streamer</AssemblyTitle>
     <Description>ALVR Beam Streamer</Description>
     <TargetFramework>net10.0-windows</TargetFramework>
@@ -13,6 +13,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\Beam\Assets\Session.cs" Link="Session.cs" />
+    <Compile Include="..\Beam\Assets\DirectLink.cs" Link="DirectLink.cs" />
     <Compile Include="$(IntermediateOutputPath)openvr_api.g.cs" />
     <None Include="..\upstream\alvr\openvr\bin\win64\openvr_api.dll" Link="openvr_api.dll" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\upstream\alvr\openvr\LICENSE" Link="OpenVR-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />

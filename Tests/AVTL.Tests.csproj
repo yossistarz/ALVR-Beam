@@ -12,6 +12,7 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <Compile Include="..\Beam\Assets\Session.cs" Link="Session.cs" />
+    <Compile Include="..\Beam\Assets\DirectLink.cs" Link="DirectLink.cs" />
     <Compile Include="..\Beam\Assets\GlassesLevel.cs" Link="GlassesLevel.cs" />
     <Compile Include="..\Streamer\Host.cs" Link="Host.cs" />
     <Compile Include="..\Streamer\Tailnet.cs" Link="Tailnet.cs" />
@@ -22,6 +23,7 @@
     <Compile Include="..\Streamer\DirectAppSettings.cs" Link="DirectAppSettings.cs" />
     <Compile Include="..\Streamer\VideoCompatibility.cs" Link="VideoCompatibility.cs" />
     <Compile Include="..\Streamer\InputServer.cs" Link="InputServer.cs" />
+    <Compile Include="..\Streamer\PcMenuServer.cs" Link="PcMenuServer.cs" />
     <Compile Include="..\Streamer\PcInput.cs" Link="PcInput.cs" />
     <Compile Include="..\Streamer\TouchpadZoom.cs" Link="TouchpadZoom.cs" />
     <Compile Include="..\Streamer\MousePrediction.cs" Link="MousePrediction.cs" />

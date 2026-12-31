@@ -9,6 +9,7 @@ if (Get-Process AVTL.Streamer -ErrorAction SilentlyContinue | Where-Object Path 
 }
 dotnet publish "$PSScriptRoot\AVTL.Streamer.csproj" -c Release --nologo -o $output
 if ($Direct) {
+    & "$root\Native\BuildLink.ps1" -Output $output
     & "$root\Native\BuildDirect.ps1" -Output $output
     if (!$FFmpegDirectory) {
         $exe = Get-Command ffmpeg.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1

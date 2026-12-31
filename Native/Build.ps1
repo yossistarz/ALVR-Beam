@@ -7,6 +7,7 @@ $alvr = "$deps\alvr"
 $plugins = "$root\Beam\Assets\Plugins\Android\arm64-v8a"
 $assets = "$root\Beam\Assets\StreamingAssets"
 New-Item -Force -ItemType Directory $plugins, $assets, $deps | Out-Null
+& "$PSScriptRoot\BuildLink.ps1" -Editor $Editor -Output $plugins
 & "$PSScriptRoot\Prepare.ps1"
 if (Test-Path "$deps\cargo\bin\cargo.exe") {
     $env:RUSTUP_HOME = "$deps\rustup"

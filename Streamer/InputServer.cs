@@ -17,6 +17,7 @@ internal sealed class InputServer(
     Action<InputEvent> deliver)
 {
     private readonly object gate = new();
+    internal PcMenuServer Menu { get; } = new();
     private CancellationTokenSource? active;
     private TaskCompletionSource<bool>? decision;
     public event Action<string, bool>? Status;
@@ -83,6 +84,7 @@ internal sealed class InputServer(
             active?.Cancel();
             File.Delete(pairingFile);
         }
+        Menu.Disconnect();
         Status?.Invoke("PC input unpaired", false);
     }
 
@@ -90,30 +92,37 @@ internal sealed class InputServer(
     {
         using var listener = new TcpListener(IPAddress.Any, Discovery.Port);
         listener.Start();
-        while (!stop.IsCancellationRequested)
+        var pending = new List<Task>();
+        // The PC menu stays connected while the independent input link starts and stops.
+        using var certificate = identity();
+        try
         {
-            using var client = await listener.AcceptTcpClientAsync(stop);
+            while (!stop.IsCancellationRequested)
+            {
+                var client = await listener.AcceptTcpClientAsync(stop);
+                pending.RemoveAll(task => task.IsCompleted);
+                if (pending.Count >= 8) { client.Dispose(); continue; }
+                pending.Add(Handle(client, certificate, stop));
+            }
+        }
+        finally { await Task.WhenAll(pending); }
+    }
+
+    private async Task Handle(TcpClient client, X509Certificate2 cert, CancellationToken stop)
+    {
+        using (client)
+        {
             var address = ((IPEndPoint)client.Client.RemoteEndPoint!).Address;
-            if (!streaming(address)) continue;
             client.NoDelay = true;
             try
             {
-                using var cert = identity();
                 await Serve(client, address, cert, stop);
-                Status?.Invoke(Paired ? "PC input paired · idle" : "PC input off", false);
             }
-            catch (OperationCanceledException) when (!stop.IsCancellationRequested)
-            {
-                Status?.Invoke(Paired ? "PC input paused" : "Pairing cancelled or expired", false);
-            }
-            catch (EndOfStreamException)
-            {
-                Status?.Invoke(Paired ? "PC input disconnected" : "Pairing ended before both devices confirmed. Start again on Beam Pro.", false);
-            }
+            catch (OperationCanceledException) { }
             catch (Exception ex) when (ex is IOException or SocketException or AuthenticationException
                 or CryptographicException or UnauthorizedAccessException or Win32Exception or InvalidDataException)
             {
-                Status?.Invoke("PC input stopped: " + ex.Message, false);
+                System.Diagnostics.Trace.TraceWarning("Beam TLS session ended: " + ex.GetType().Name);
             }
         }
     }
@@ -122,18 +131,26 @@ internal sealed class InputServer(
     {
         using var session = CancellationTokenSource.CreateLinkedTokenSource(stop);
         var token = session.Token;
-        lock (gate) active = session;
+        session.CancelAfter(8000);
+        using var tls = new SslStream(client.GetStream());
+        await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions {
+            ServerCertificate = cert,
+            ApplicationProtocols = [PcMenuServer.Protocol, PresenceProtocol, ZoomProtocol, MotionProtocol],
+            EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
+        }, token);
+        if (tls.NegotiatedApplicationProtocol == PcMenuServer.Protocol)
+        {
+            await Menu.Serve(tls, cert, digest => Contains(ReadPairings(), digest), session,
+                address.Equals(DirectLink.Proxy));
+            return;
+        }
+        lock (gate)
+        {
+            if (active != null || !streaming(address)) return;
+            active = session;
+        }
         try
         {
-            if (!streaming(address)) return;
-            session.CancelAfter(8000);
-            using var tls = new SslStream(client.GetStream());
-            await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions {
-                ServerCertificate = cert,
-                ApplicationProtocols = [PresenceProtocol, ZoomProtocol, MotionProtocol],
-                EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
-            }, token);
-
             // One byte for pair/resume followed by a random 256-bit capability.
             // Never log input or the capability; only its digest is kept on the PC.
             var hello = new byte[33];
@@ -223,6 +240,8 @@ internal sealed class InputServer(
             Wearing?.Invoke(null);
             MouseStats?.Invoke("");
             lock (gate) { active = null; decision = null; }
+            if (!stop.IsCancellationRequested)
+                Status?.Invoke(Paired ? "PC input paired · idle" : "PC input off", false);
         }
     }
 }

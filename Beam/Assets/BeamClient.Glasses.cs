@@ -29,6 +29,13 @@ namespace Avtl
 
         void GlassesKey(XREALClickType click, XREALKeyType key)
         {
+            if (menuOpen && !GlassesOnly && click == XREALClickType.CLICK)
+            {
+                if (key == XREALKeyType.MULTI_KEY) ChooseHighlightedMode();
+                else if (key == XREALKeyType.INCREASE_KEY || key == XREALKeyType.DECREASE_KEY)
+                    CycleMenu();
+                return;
+            }
             if (!live || GlassesOnly) return;
             Debug.Log($"[AVTL] Glasses button: {key} {click}");
             switch (key)

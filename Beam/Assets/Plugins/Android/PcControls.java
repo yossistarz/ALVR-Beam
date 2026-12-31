@@ -779,9 +779,8 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
         }
     }
 
-    // Only an explicit Pair action may see a new self-signed certificate. A
-    // resume must match the certificate approved on the two device screens.
-    private static final class PinnedHost implements X509TrustManager {
+    // New certificates require a code on both screens. Resume requires the stored pin.
+    static final class PinnedHost implements X509TrustManager {
         final InputPairings trusted;
         PinnedHost(InputPairings trusted) { this.trusted = trusted; }
         public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }

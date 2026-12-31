@@ -44,6 +44,10 @@ namespace Avtl
         readonly Action scan, end, recenter, audio;
         readonly Action<string> glasses;
         Action connectAnyway;
+        Action<int> menuAction;
+        PcMenuState menu;
+        string menuTitle, menuCode, menuNotice;
+        bool rememberMode, legacyMode, menuRetry;
         readonly Action<DiscoveredPc> connect;
         readonly OverlayState visibility;
         readonly List<DiscoveredPc> hosts = new List<DiscoveredPc>();
@@ -483,6 +487,60 @@ namespace Avtl
             if (!manual && !running && !privacy) Draw();
         }
 
+        public void ShowMenu(string title, string code, PcMenuState options, string notice,
+            bool remember, bool legacy, Action<int> action, bool retry = false)
+        {
+            manual = privacy = false;
+            menuTitle = title;
+            menuCode = code;
+            menu = options;
+            menuNotice = notice;
+            rememberMode = remember;
+            legacyMode = legacy;
+            menuRetry = retry;
+            menuAction = action;
+            Draw();
+        }
+
+        public void HideMenu()
+        {
+            menuAction = null;
+            menu = null;
+            menuCode = null;
+        }
+
+        void DrawMenu()
+        {
+            Label(panel, "PC CONNECTION", 0, -440, 25, Sky, true);
+            Label(panel, menuTitle, 0, -358, menuTitle.Length > 22 ? 32 : 44, Ink, true);
+            if (menuCode != null)
+            {
+                Label(panel, "Compare this code in ALVR Beam Streamer. Confirm on both screens.", 0, -194, 30, Muted, false, 594, 154);
+                Label(panel, menuCode, 0, -48, 48, Sky, true);
+                Label(panel, menuNotice ?? "Menu access only. This does not enable PC input.", 0, 76, 26, Muted, false, 604, 108);
+                Button("Codes match", 225, () => menuAction(-1), true);
+            }
+            else if (menu != null)
+            {
+                Label(panel, menuNotice, 0, -235, 26, Muted, false, 606, 140);
+                if (menu.Allows(PcMenuState.Resume))
+                    Button("Resume " + menu.ActiveTitle, -93, () => menuAction(PcMenuState.Resume), true);
+                if (menu.Allows(PcMenuState.Direct) && menu.active != PcMenuState.Direct)
+                    Button(menu.DirectTitle, 22, () => menuAction(PcMenuState.Direct), menu.active == 0);
+                if (menu.Allows(PcMenuState.Steam) && menu.active != PcMenuState.Steam)
+                    Button("SteamVR", 137, () => menuAction(PcMenuState.Steam));
+                if (!menu.busy)
+                    Button("Remember choice: " + (rememberMode ? "On" : "Off"), 265, () => menuAction(-2));
+            }
+            else
+            {
+                Label(panel, menuNotice, 0, -90, 31, Muted, false, 608, 285);
+                if (menuRetry) Button("Retry PC menu", 125, () => menuAction(-3), true);
+                if (legacyMode) Button("Use current PC mode", 248, () => menuAction(-4));
+            }
+            Button(menu != null ? "Disconnect PC" : "Back to PCs", 408, () => menuAction(0));
+        }
+
         public void UpdateConnection(string device, Tracking mode, bool active, bool streaming,
             bool silent, DiscoveredPc pc, string hostname, string current, string fault, Action fallback = null)
         {
@@ -519,6 +577,7 @@ namespace Avtl
                 child.gameObject.SetActive(false);
                 UnityEngine.Object.Destroy(child.gameObject);
             }
+            if (menuAction != null) { DrawMenu(); return; }
             if (privacy)
             {
                 Label(panel, "About ALVR Beam", 0, -380, 52, Ink, true);
@@ -583,13 +642,15 @@ namespace Avtl
 #if AVTL_REPLAY
                 Debug.Log($"[AVTL REPLAY] discovered {host.Address} {Screen.width} {Screen.height}");
 #endif
-                Label(panel, $"{Discovery.RouteLabel(host.Route)}  /  PC {index + 1} of {hosts.Count}", 0, -310, 28, Muted);
+                string route = host.LinkId != null ? "Encrypted Direct" : Discovery.RouteLabel(host.Route);
+                Label(panel, $"{route}  /  PC {index + 1} of {hosts.Count}", 0, -310, 28, Muted);
                 Card("PC",0,-173,612,164);
                 Label(panel, host.Name, 0, -205, 36, Ink, true);
                 string id = host.Id == null ? "" : "  /  ID " + host.Id.Substring(0, 8);
-                Label(panel, host.Address + id, 0, -137, 28, Muted);
+                Label(panel, host.LinkId != null ? (host.LinkPaired ? "Paired" : "Pair on Wi-Fi") + "  /  " +
+                    host.LinkId.Substring(0, 8) : host.Address + id, 0, -137, 28, Muted);
                 if (hosts.Count > 1) Button("Next PC", -35, () => { index = (index + 1) % hosts.Count; Draw(); });
-                Button("Connect", 82, () => connect(host), true);
+                Button(host.LinkId != null && !host.LinkPaired ? "Pair for Direct" : "Connect", 82, () => connect(host), true);
             }
             Button("Enter IP manually", 210, () => { manual = true; Draw(); }, hosts.Count == 0);
             Button("Scan again", 340, () => { scan(); }, false, -157, 298);

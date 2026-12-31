@@ -1,0 +1,63 @@
+diff --git a/alvr/server_core/src/connection.rs b/alvr/server_core/src/connection.rs
+index 3964654..fd2ad77 100644
+--- a/alvr/server_core/src/connection.rs
++++ b/alvr/server_core/src/connection.rs
+@@ -633,6 +633,15 @@ fn connection_pipeline(
+         microphone.enabled = false;
+     }
+     let mut initial_settings = stream_session.to_settings();
++    // The paired Direct adapter is local, but it is not an ADB wired client.
++    let link = client_ip == Ipv4Addr::new(127, 0, 0, 2);
++    if link {
++        initial_settings.connection.stream_protocol = SocketProtocol::Udp;
++        initial_settings.connection.stream_port = 29945;
++        stream_session.session_settings.connection.stream_protocol.variant =
++            alvr_session::SocketProtocolDefaultVariant::Udp;
++        stream_session.session_settings.connection.stream_port = 29945;
++    }
+     // Bind before sending the negotiated settings. Older launchers could leave
+     // the original UDP port open in a child process across a reconnect.
+     let reserved_udp = if !client_ip.is_loopback()
+@@ -861,14 +870,19 @@ fn connection_pipeline(
+         0
+     };
+ 
+-    let wired = client_ip.is_loopback();
++    let wired = client_ip.is_loopback() && !link;
+     let selector = *PACKET_SELECTOR.read();
+-    let (tunnel, size) = stream_route(
+-        client_ip,
+-        !wired && matches!(initial_settings.connection.stream_protocol, SocketProtocol::Udp),
+-        initial_settings.connection.packet_size,
+-        selector,
+-    );
++    let (tunnel, size) = if link {
++        // ALVR adds four compatibility bytes; leave room for the channel tag.
++        (true, initial_settings.connection.packet_size.min(1095))
++    } else {
++        stream_route(
++            client_ip,
++            !wired && matches!(initial_settings.connection.stream_protocol, SocketProtocol::Udp),
++            initial_settings.connection.packet_size,
++            selector,
++        )
++    };
+     initial_settings.connection.packet_size = size;
+     stream_session.session_settings.connection.packet_size = size;
+ 
+diff --git a/alvr/sockets/src/backend/udp.rs b/alvr/sockets/src/backend/udp.rs
+index af0a4a0..7663b8d 100644
+--- a/alvr/sockets/src/backend/udp.rs
++++ b/alvr/sockets/src/backend/udp.rs
+@@ -35,6 +35,11 @@ pub fn connect(
+     port: u16,
+     timeout: Duration,
+ ) -> Result<(UdpSocket, Socket)> {
++    let port = if peer_ip == std::net::Ipv4Addr::new(127, 0, 0, 2) && port == 29945 {
++        29944
++    } else {
++        port
++    };
+     socket.connect((peer_ip, port))?;
+     socket.set_read_timeout(Some(timeout))?;
+ 

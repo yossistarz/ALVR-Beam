@@ -8,11 +8,33 @@ using System.Text;
 
 namespace Avtl
 {
+    [Serializable]
+    public sealed class PcMenuState
+    {
+        public const byte Status = 0, Direct = 1, Steam = 2, Resume = 3;
+        public string pc = "", app = "", message = "";
+        public bool direct, steam, busy;
+        public int active, start, reply;
+
+        public bool Allows(int choice) => !busy && choice switch
+        {
+            Direct => direct,
+            Steam => steam,
+            Resume => active == Direct && direct || active == Steam && steam,
+            _ => false
+        };
+
+        public string DirectTitle => string.IsNullOrEmpty(app) ? "Beam Direct" : app;
+        public string ActiveTitle => active == Steam ? "SteamVR" : DirectTitle;
+    }
+
     public sealed class DiscoveredPc
     {
         public readonly string? Id;
         public readonly string Name;
         public readonly IPAddress Address;
+        public string? LinkId { get; internal set; }
+        public bool LinkPaired { get; internal set; }
         public string Route { get; internal set; } = "";
         internal readonly HashSet<IPAddress> Routes = new HashSet<IPAddress>();
 
@@ -202,6 +224,7 @@ namespace Avtl
         const string Prefix = "AVTL/1 VIDEO ";
         public const int MaxEyeWidth = 1920;
         public const string Waiting = "WAIT", Busy = "BUSY", Blocked = "BLOCKED", Unavailable = "UNAVAILABLE";
+        public const string Menu = "MENU";
         public readonly string Query = Prefix + Guid.NewGuid().ToString("N");
         readonly string? previous;
         public bool Retrying => previous != null;
@@ -228,7 +251,8 @@ namespace Avtl
         {
             if (!reply.StartsWith(Query+" ",StringComparison.Ordinal) || reply.Length > 112) return;
             string status = reply.Substring(Query.Length+1);
-            if (status == Unavailable) Error = "Direct is unavailable. Check the startup message in ALVR Beam Streamer on the PC.";
+            if (status == Menu) Error = "Choose a mode in the PC menu or ALVR Beam Streamer.";
+            else if (status == Unavailable) Error = "Direct is unavailable. Check the startup message in ALVR Beam Streamer on the PC.";
             else if (status == Blocked) Error = "Check video compatibility in ALVR Beam Streamer on the PC.";
             else if (status == Busy && !Retrying) Error = "ALVR is busy. Disconnect the other headset and retry.";
             else if (status != Waiting && status != Busy)

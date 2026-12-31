@@ -267,6 +267,28 @@ public final class PointerSources {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length == 3 && args[0].equals("menu")) {
+            PcMenu menu = new PcMenu(new java.io.File(args[1]), "127.0.0.1", Integer.parseInt(args[2]), "");
+            try {
+                long until = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+                boolean authenticated = false, chosen = false;
+                while (System.nanoTime() < until) {
+                    String event = menu.poll();
+                    if (event == null) { Thread.sleep(10); continue; }
+                    if (event.startsWith("@")) authenticated = true;
+                    else if (event.startsWith("#") || event.startsWith("!"))
+                        throw new AssertionError("Expected certificate-pinned menu resume");
+                    else if (authenticated && event.contains("\"pc\":\"Office\"")) {
+                        if (chosen && event.contains("\"start\":1")) return;
+                        if (!chosen && event.contains("\"direct\":true")) {
+                            menu.choose(1);
+                            chosen = true;
+                        }
+                    }
+                }
+                throw new AssertionError("No mode selection response");
+            } finally { menu.close(); menu.join(1500); }
+        }
         java.net.InetAddress local = java.net.InetAddress.getByName("127.0.0.1");
         try (var channel = java.nio.channels.DatagramChannel.open();
              var listener = new java.net.DatagramSocket(0, local)) {

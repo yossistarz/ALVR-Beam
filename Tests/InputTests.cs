@@ -191,6 +191,130 @@ public class InputTests
     }
 
     [Fact]
+    public async Task MenuRequiresConsentOrSavedPairingButCannotEnableInput()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var stop = timeout.Token;
+        using var listener = new TcpListener(IPAddress.Loopback,0);
+        listener.Start();
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=Menu test",key,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+        using var temporary = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),DateTimeOffset.UtcNow.AddDays(1));
+        using var cert = X509CertificateLoader.LoadPkcs12(temporary.Export(X509ContentType.Pfx),"");
+        var path = Path.Combine(Path.GetTempPath(),Path.GetRandomFileName());
+        var server = new InputServer(_ => false, () => cert, path, _ => Assert.Fail("Input before streaming"));
+        var secret = RandomNumberGenerator.GetBytes(32);
+        var commands = new List<byte>();
+        bool allow = false, defer = false;
+        int prompts = 0;
+        server.Menu.Approval += code =>
+        {
+            if (code == null) return;
+            prompts++;
+            Assert.Equal(Convert.ToHexString(SHA256.HashData([.. cert.RawData, .. secret]))[..12], code.Replace(" ",""));
+            if (!defer) server.Menu.Decide(allow);
+        };
+        server.Menu.Request = (command, _) =>
+        {
+            commands.Add(command);
+            return Task.FromResult(new PcMenuState { pc = "Office", direct = true, start = command });
+        };
+        var gate = new List<bool>();
+        server.Menu.DirectGate = open => { gate.Add(open); return true; };
+        async Task<int> Try(byte mode, byte[] identity, bool exercise = false, bool secure = false)
+        {
+            using var client = new TcpClient();
+            await client.ConnectAsync((IPEndPoint)listener.LocalEndpoint,stop);
+            using var remote = await listener.AcceptTcpClientAsync(stop);
+            var serve = server.Serve(remote,secure ? DirectLink.Proxy : IPAddress.Loopback,cert,stop);
+            using var tls = new SslStream(client.GetStream(),false,(_,presented,_,_) =>
+                presented != null && presented.GetRawCertData().SequenceEqual(cert.RawData));
+            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions {
+                TargetHost="localhost", ApplicationProtocols=[PcMenuServer.Protocol]
+            },stop);
+            Assert.Equal(PcMenuServer.Protocol,tls.NegotiatedApplicationProtocol);
+            await tls.WriteAsync(new byte[] {mode}.Concat(identity).ToArray(),stop);
+            if (mode == 1 && allow) await tls.WriteAsync(new byte[]{1},stop);
+            if (defer)
+            {
+                await tls.ShutdownAsync();
+                await serve.WaitAsync(TimeSpan.FromSeconds(2));
+                return -1;
+            }
+            var ack = new byte[1];
+            await tls.ReadExactlyAsync(ack,stop);
+            if (exercise)
+            {
+                Assert.Equal(1,ack[0]);
+                foreach (byte action in new byte[]{0,1,0,2})
+                {
+                    await tls.WriteAsync(new[]{action},stop);
+                    var length = new byte[2];
+                    await tls.ReadExactlyAsync(length,stop);
+                    byte[] bytes = new byte[BinaryPrimitives.ReadUInt16BigEndian(length)];
+                    await tls.ReadExactlyAsync(bytes,stop);
+                    using var json = System.Text.Json.JsonDocument.Parse(bytes);
+                    Assert.Equal(action,json.RootElement.GetProperty("reply").GetByte());
+                    Assert.Equal("Office",json.RootElement.GetProperty("pc").GetString());
+                }
+                await tls.WriteAsync(new byte[]{255},stop);
+            }
+            await serve;
+            return ack[0];
+        }
+        try
+        {
+            Assert.Equal(0,await Try(2,secret));
+            Assert.Equal(0,await Try(1,secret));
+            Assert.Empty(commands);
+            allow = true;
+            defer = true;
+            Assert.Equal(-1,await Try(1,secret));
+            defer = false;
+            Assert.Empty(commands);
+            Assert.Equal(1,await Try(1,secret,true));
+            Assert.False(server.Paired);
+            Assert.Equal(new byte[]{0,1,0,2},commands);
+            File.WriteAllBytes(path,SHA256.HashData(secret));
+            Assert.Equal(0,await Try(2,RandomNumberGenerator.GetBytes(32)));
+            Assert.Equal(1,await Try(2,secret,true));
+            Assert.Equal(3,prompts);
+            Assert.Empty(gate);
+            commands.Clear();
+            Assert.Equal(0,await Try(2,RandomNumberGenerator.GetBytes(32),secure:true));
+            Assert.Empty(gate);
+            Assert.Equal(1,await Try(2,secret,true,true));
+            Assert.Equal(new byte[]{0,1,0,0},commands);
+            Assert.Equal(new[]{true,false},gate);
+            if (Environment.GetEnvironmentVariable("AVTL_MENU_JAVA") is string java)
+            {
+                var folder = Directory.CreateTempSubdirectory();
+                var saved = Path.Combine(folder.FullName, "avtl-input-" + Host.Identity(cert.RawData));
+                try
+                {
+                    File.WriteAllBytes(saved, SHA256.HashData(cert.RawData).Concat(secret).ToArray());
+                    var info = new System.Diagnostics.ProcessStartInfo(java) { UseShellExecute = false };
+                    foreach (string arg in new[] { "-cp", Environment.GetEnvironmentVariable("AVTL_MENU_CLASSES")!,
+                        "com.avtl.beam.PointerSources", "menu", folder.FullName, ((IPEndPoint)listener.LocalEndpoint).Port.ToString() })
+                        info.ArgumentList.Add(arg);
+                    commands.Clear();
+                    using var peer = System.Diagnostics.Process.Start(info)!;
+                    using var socket = await listener.AcceptTcpClientAsync(stop);
+                    await server.Serve(socket,IPAddress.Loopback,cert,stop);
+                    await peer.WaitForExitAsync(stop);
+                    Assert.Equal(0,peer.ExitCode);
+                    Assert.Equal(new byte[]{0,1}, commands);
+                    Assert.Equal(3,prompts);
+                }
+                finally { File.Delete(saved); folder.Delete(); }
+            }
+            server.Forget();
+            Assert.Equal(0,await Try(2,secret));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public async Task TlsRequiresPairingAndReleasesInputOnConnectionLoss()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));

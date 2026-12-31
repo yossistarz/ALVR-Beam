@@ -14,7 +14,9 @@ if (!(Test-Path "$work\.git")) {
 if ((git -C $work rev-parse HEAD) -ne $pin) {
     throw 'Unexpected native build checkout under .deps\alvr. Preserve any local changes before replacing it.'
 }
-foreach ($file in 'client.patch','frames.patch','depth-codec.patch','depth-client.patch') {
+# The final adapter changes lines introduced by client.patch.
+& "$PSScriptRoot\Unlayer.ps1" $work "$PSScriptRoot\link-client.patch"
+foreach ($file in 'client.patch','frames.patch','depth-codec.patch','depth-client.patch','link-client.patch') {
     $patch = "$PSScriptRoot\$file"
     $PSNativeCommandUseErrorActionPreference = $false
     git -C $work apply --check --reverse --ignore-space-change --recount $patch 2>$null

@@ -123,6 +123,22 @@ namespace Avtl
                 ExecuteEvents.Execute(fallback,new PointerEventData(events.GetComponent<EventSystem>()),
                     ExecuteEvents.pointerClickHandler);
                 Require(chosen,"Manual connection was not selectable");
+                int choice = 0;
+                var state = new PcMenuState { pc = "Test", app = "Windows AR Space", direct = true, steam = true };
+                panel.ShowMenu(state.pc, null, state, "Choose what to stream", false, false, command => choice = command);
+                Require(!GameObject.Find("Connect anyway") && GameObject.Find("Windows AR Space") &&
+                    GameObject.Find("SteamVR") && choice == 0, "Connecting to a PC must not start video.");
+                ExecuteEvents.Execute(GameObject.Find("Windows AR Space"), new PointerEventData(events.GetComponent<EventSystem>()),
+                    ExecuteEvents.pointerClickHandler);
+                Require(choice == PcMenuState.Direct, "Direct selection was not delivered.");
+                state.active = PcMenuState.Direct;
+                panel.ShowMenu(state.pc, null, state, "", true, false, command => choice = command);
+                Require(GameObject.Find("Resume Windows AR Space") && GameObject.Find("Remember choice: On"),
+                    "End stream must expose resume and the saved choice.");
+                state.busy = true;
+                panel.ShowMenu(state.pc, null, state, "Busy", true, false, command => choice = command);
+                Require(!GameObject.Find("Resume Windows AR Space") && !GameObject.Find("SteamVR") &&
+                    GameObject.Find("Disconnect PC"), "Busy PC must not expose mode changes.");
             }
             finally
             {

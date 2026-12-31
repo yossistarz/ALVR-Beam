@@ -1,0 +1,281 @@
+# Direct streaming: architecture and roadmap
+
+Decision record, 2026-12-31. **Make Direct the shared streaming path.**
+Applications supply frames, the Streamer delivers them, and each XR client
+presents them using its own runtime. V0.15.0 offers the new networking
+SDK as a separate Direct connection. **Leave the registered SteamVR
+driver and the existing SteamVR path alone.**
+
+## Where things stand
+
+| Component | Status |
+|---|---|
+| ALVR Beam V0.14.3 (`92f34a9`, Android build 40) | Released. Existing Direct and SteamVR backends, LAN and Tailscale discovery, separate input pairing, automatic Direct UDP packet sizing and Adaptive fixes. **Not** using the new SDK. |
+| PC-first connection menu (V0.15.0, Android build 41) | Tested with synthetic TLS peers, Unity UI replay and isolated Windows startup. Physical menu and mode handoff still need verification. |
+| Windows AR Space | Reference Direct producer. Dev `v0.5-rc1-31_12_2026` includes Auto window handoff. |
+| `UdpWholePunchSdk` | Separate Go workspace. V0.15.0 builds `Native\Link` against its Go API for Windows x64 and Android ARM64. Synthetic traffic passed over Wi-Fi. Only the standalone SDK has been tested through a VPN shutdown. |
+| Remote coordinator | Reference HTTPS/WebSocket handler and executable, tested locally. No hosted instance, default endpoint or production service. |
+| Other producers and XR clients | Roadmap, not current compatibility claims. XREAL Beam Pro remains the only client target for now. |
+
+In particular, **Direct mode** means no SteamVR runtime is needed. **Tailscale
+Direct** means the VPN has a peer-to-peer path, still through Tailscale on both
+devices. **Direct QUIC** means the SDK selected an independent data path.
+Discovery through one network does not force the stream to use that network.
+
+## Target architecture
+
+```text
+ Windows AR Space    Other applications    Future SteamVR / OpenXR adapters
+          \                  |                         /
+                Producer SDK (local PC interface)
+                    frames + optional depth down
+                    poses + input + timing up
+                              |
+                    Windows Direct Streamer
+            sessions, encoding, audio, budgets, diagnostics
+                              |
+                 Networking SDK (either endpoint)
+          discovery -> trust -> signaling -> ICE -> QUIC
+                              |
+                 Platform-neutral XR session protocol
+                  /                 |                 \
+       XREAL Beam Pro         Android XR (later)    Meta Quest (later)
+```
+
+The diagram shows responsibilities, not one process or one repository. A
+producer should not implement networking; the networking SDK should not know
+about Unity, ALVR, headsets, codecs, or application launch paths. The streaming
+protocol belongs to the streaming product and travels **over** the SDK.
+Keep the producer and networking SDKs independently usable and eventually
+publishable. A future client should not require changes to each producer.
+
+## Connect to a PC before starting video
+
+The intended experience is a Windows companion that can wait in the background
+without first launching Direct or SteamVR. Connecting, starting a stream,
+ending a stream, and disconnecting from the PC are separate actions.
+
+1. Discover a PC or select a known one. Show one entry per trusted identity,
+   not per IP address. Show availability and route separately.
+2. Authenticate the PC session. Only then request capabilities, allowed
+   applications and resumable sessions. This is not permission to inject input.
+3. Offer **Windows AR Space** or the configured Direct producer, **SteamVR**
+   and **Resume** when available. Show why a choice is unavailable. Support
+   the phone and, on supported glasses, +/- to select and Multi to confirm.
+4. Start the selected backend, check video compatibility and honor ALVR's
+   explicit client-trust step. Negotiate the stream, then wait for a decoded
+   frame. Only the PC chooses an executable. Direct auto-launch remains opt-in
+   and gives an existing producer time to resume.
+5. **Remember choice** is per PC and saved after the first decoded frame.
+   **End stream** returns to the menu while its connection remains available.
+   **Disconnect PC** closes the menu and returns to discovery. Never take over
+   another headset's stream or terminate SteamVR to make room for Direct.
+
+V0.15.0 uses a separate menu TLS protocol on TCP 9946. An existing
+input pairing can authenticate it; otherwise both sides approve a one-session
+menu code. This is distinct from permanent SDK enrollment, ALVR trust and
+keyboard/mouse authorization. Windows has **Choose on Beam**, **Direct** and
+**SteamVR** startup preferences; explicit command-line flags override a launch.
+Use the combined Windows build for switching in place. The current menu offers
+one configured Direct app, not a general app catalog.
+
+Install both packages from the [V0.15.0 release](https://github.com/yossistarz/ALVR-Beam/releases/tag/V0.15.0).
+See [connection instructions](../README.md#connect) and
+[`PcMenuServer.cs`](../Streamer/PcMenuServer.cs),
+[`BeamClient.Menu.cs`](../Beam/Assets/BeamClient.Menu.cs) and
+[`PcMenu.java`](../Beam/Assets/Plugins/Android/PcMenu.java).
+
+## Producer SDK: the PC application boundary
+
+Today [BeamSession.cs](../SDK/BeamSession.cs) is a Windows x64 Unity
+interface, paired with [BeamExchange.cs](../Streamer/BeamExchange.cs).
+It uses local Windows-session shared memory and optional D3D11 texture sharing.
+Any application implementing this contract can produce frames; it does not
+automatically capture an arbitrary unmodified game or window.
+
+- `Poll()` reports companion presence, mode, stream and wear state. Observers
+  do not consume render signals. One active producer calls `WaitForPose` and
+  `ReadFrame` for the latest coherent timestamp, negotiated eye dimensions and
+  refresh rate, head and eye poses, frusta and available controller/hand input.
+- Render left then right side by side. Submit both eyes with the **original
+  pose timestamp**. Respect session generation, texture ownership and GPU
+  fences. Same-adapter D3D11/NVENC can share a texture; other paths use
+  asynchronous readback. Do not submit stale pixels after reconnection.
+- Depth is optional and frame matched. A producer must explicitly tag inverse
+  depth in alpha; ordinary alpha is not depth. Colour-only producers remain
+  usable. Preserve the separate colour and depth budgets and the client's
+  fallback when depth or positional tracking is unavailable.
+
+**Later:** extract an engine-neutral producer API with a native C ABI, Unity
+bindings, registration, capabilities and PC-controlled application selection.
+Possible sources include Unreal, desktop capture, stereo media players, and
+third-party applications. Multiple registered producers need explicit ownership
+and handoff; they must not all write to the same frame slot.
+
+### SteamVR and OpenXR
+
+The Android app, Windows companion, discovery and parts of ALVR's protocol are
+shared today. The two PC video pipelines are not interchangeable. SteamVR loads
+the registered stock ALVR driver. Direct builds its own patched ALVR server
+core and uses its own producer and encoder path. Build Direct from tracked
+patches against the pinned revision, never by editing the submodule.
+
+There is **no SteamVR driver replacement in the current plan**. A later
+SteamVR producer adapter could deliver poses/input to SteamVR and submit its
+rendered eyes to Direct. It would still need a driver or equivalent integration,
+but need not own another encoder or networking stack. Evaluate an OpenXR bridge
+or runtime separately: presenting views, frame timing, swapchains and input
+are substantial compatibility work, not just a texture conversion.
+
+## XR clients: keep device assumptions at the edge
+
+Keep XREAL-specific MyGlasses launch, Unity tracking configuration, hardware
+buttons, display layers, final timewarp and phone controls in the Beam client.
+Continue using the supported XREAL runtime rather than taking ownership of
+the glasses' USB devices. Preserve the 3DoF fallback. Rotation remains the
+current first-run stabilization mode; the preference for Depth on supported
+setups is not a shipped change to that default.
+
+For future Android XR and Meta Quest clients, negotiate features instead of
+checking a headset brand. Define versioned units, coordinate transforms,
+clock/timestamp semantics, eye poses and projections, resolution and refresh
+limits, codec profiles, depth support, tracking validity, controller and hand
+capabilities, microphone and playback. Each client owns its decoder, rendering,
+reprojection, permissions, focus and suspend/resume. Do not require a phone
+screen, a particular controller layout, or XREAL's display timing in the wire
+protocol. An unsupported optional feature must have a defined fallback.
+
+## Networking SDK: one trust model, interchangeable providers
+
+The separate `UdpWholePunchSdk` workspace contains the Go implementation,
+`bindings\PunchClient.cs`, Windows x64 DLL, Android ARM64 shared library,
+`peer` and `linktest` tools, test UIs, and a reference coordinator. Its README
+is the build and API guide. Do not copy keys, device records, or private
+deployment configuration into either source tree.
+
+Both endpoints accept their own ordered list of providers. Run discovery
+concurrently, show partial failures without hiding healthy results, and try
+common providers in preference order. Retry unavailable services independently.
+The public Go `Provider` interface supports `Name`, `Discover`, `Dial` and
+`Serve`; it supplies a setup connection, not authorization. The native settings
+currently select built-in providers by name.
+
+| SDK provider | Discovery and signaling | New pairing |
+|---|---|---|
+| `lan` | Local IPv4 subnet discovery and TCP setup, port 31947 by default. No external service or Internet needed. | Yes, on the directly connected LAN only |
+| `tailscale` | Windows queries the installed CLI and sends rotating, pair-specific 24-byte tags to online Android peers. Only a paired receiver can match them. UDP/TCP 31948 by default. | No |
+| `remote` | Clients use outbound HTTPS/WebSocket connections to a configured service. Register or look up one opaque pair handle at a time, not an account-wide PC list. | No |
+
+This is **not V0.14.3 discovery**. The released Streamer can advertise unpaired
+PCs over Tailscale using UDP 9946. The SDK restricts discovery of new peers to
+LAN. Missing Tailscale is normal; the provider is optional. LAN plus a
+coordinator can work without Tailscale if a usable peer path exists.
+
+### Identity, enrollment and configuration
+
+- Each endpoint creates its own persistent key and certificate. Use the full
+  certificate-derived identity for trust, independent of address or name.
+  Pairing requires an on-link LAN connection checked centrally at both ends,
+  not a provider claiming to be local. Both users compare the TLS-bound code
+  and explicitly confirm. Never send that display code as a reusable credential.
+- Store the approved peer certificate and pair-specific rendezvous material
+  locally. Private keys stay on-device. Subsequent setup uses mutual TLS
+  before exchanging ICE credentials and ephemeral QUIC certificates. This
+  also applies on LAN. Forgetting a peer revokes its local trust and closes
+  its sessions. A replaced identity requires fresh LAN pairing.
+- The intended app settings are LAN, Tailscale and remote provider toggles,
+  provider order, an optional coordinator URL **before connecting**, and
+  automatic path selection. The SDK can carry the PC's URL as a suggestion
+  during enrollment. Never silently enable an endpoint supplied by a peer.
+  No public service URL, API key or customer certificate is a product default.
+- Do not equate a test-app pairing with production enrollment. Define the
+  upgrade path for saved ALVR input pins, mode preferences and ALVR trust.
+  Do not silently convert discovery, menu access or a transport pairing into
+  permission to inject keyboard and mouse input.
+
+### Path selection and failure behavior
+
+1. Prefer verified local connectivity. STUN tells a peer how its address
+   appears externally, **not** whether two devices share a reachable LAN.
+   A shared public IP is insufficient. A failed STUN lookup must not disable
+   viable host paths.
+2. Use ICE for actual bidirectional checks of available host, IPv6 and
+   STUN-discovered endpoints. Prefer a working direct path. Hole punching
+   creates a NAT mapping for the SDK's socket; reuse that socket for QUIC.
+   A Tailscale mapping is not interchangeable with it.
+3. If independent connectivity fails and both ends enable Tailscale, try
+   encrypted QUIC over the overlay. Tailscale may choose its own direct or
+   relayed route. A direct connection is not guaranteed on hotspots, carrier
+   NAT, isolated Wi-Fi or corporate networks. Without a usable path, report
+   failure. The reference coordinator does **not** relay media.
+4. Close setup signaling once both sides agree on the path. An independent
+   session should continue without it. Overlay sessions still require the
+   VPN. Reconnection or a network change may require Tailscale to restart or
+   another provider to be available. Current fallback is at setup, not
+   seamless migration of an active stream.
+
+### Coordinator ownership
+
+Keep the common client protocol, SDK and generic handler public and reusable.
+The current reference service has short-lived in-memory registrations and
+bounded setup forwarding. It sees routing metadata, not the inner TLS
+exchange or video. It is neither a trust authority nor a certificate escrow.
+Users can host their own service. Later, deploy a separate instance from a
+private deployment repository using the shared implementation. Azure is an
+option, not a required dependency. Choose hosting compatible with persistent
+WebSocket connections, then address service authentication, abuse limits,
+availability and TLS provisioning. Hosting and publication are not done.
+
+## Encrypted Direct network settings
+
+The encrypted and legacy PC entries are deliberately separate until the
+hardware release checks pass. The encrypted entry does not launch SteamVR.
+The same computer can appear twice. The SDK certificate, TLS menu identity
+and ALVR client ID serve different purposes. Stored credentials from the
+standalone test app are not shared with the installed Beam app.
+
+Optional `direct-link.json` lives in `%LOCALAPPDATA%\AVTL` on Windows and
+Unity's `Application.persistentDataPath` on Android. Restart the companion
+and rescan on the Beam after editing. Set `Providers` in priority order.
+`{"Providers":["lan"],"STUN":[]}` disables external lookup. The defaults
+are `["lan","tailscale"]`, STUN `stun:stun.cloudflare.com:3478`, and
+`wlan0` for Android LAN discovery. To add a coordinator, include `"remote"`
+in `Providers` and set `Coordinator` to its HTTPS URL on both devices.
+Neither the identity directory nor the advertised name comes from this file.
+New enrollment still requires LAN. No automatic firewall configuration is
+performed.
+
+The [adapter](../Native/Link/bridge.go) owns one QUIC connection. Its local
+proxy address is `127.0.0.2`. Separate QUIC streams carry the existing TLS
+menu and input protocol and the PC-initiated ALVR control socket. The
+`ABL1` stream prefix lets ALVR's client speak first. Three datagram tags
+separate announcement, video preflight/status and ALVR stream packets
+(including video, depth, audio, microphone, tracking and statistics).
+No peer selects a destination port. The PC ignores media until its
+authenticated menu starts Direct. Backend shutdown and menu closure disable
+forwarding. The legacy path retains the original sockets and packet sizing.
+
+## Implementation order and acceptance criteria
+
+1. **Keep Encrypted Direct opt-in** until real streams and reconnection have
+   been validated. Never downgrade encrypted Direct to legacy video on error.
+2. **Check the whole session.** Verify that PC control is authenticated,
+   ordered and gated by a trusted active stream, never a UDP discovery or
+   media packet. Preserve pause, focus loss, release and explicit consent.
+3. **Validate framing and performance.** The adapter uses 1,100-byte
+   datagrams, including one tag byte. ALVR adds four bytes to its configured
+   packet size, so encrypted sessions cap that setting at 1,095. Reliable
+   traffic uses byte streams rather than the demo's message-size limit.
+   Do not assume raw UDP packet settings apply. Preserve independent image
+   and depth budgets, timestamps, GPU ownership and the adaptive controller.
+   Report the signaling provider, actual path, latency, jitter, loss, stalls,
+   negotiated size, target bitrate, and sent vs delivered payload separately.
+4. **Prove the integrated result.** Repeat the [hardware test sequence](direct-transport-experiment.md#remaining-hardware-checks)
+   with real media, tracking and controls. Cover declined/revoked peers,
+   reconnects, optional provider failures, and mode changes. Resolve the
+   separate 6DoF memory risk; an independent path cannot keep a killed client
+   alive. Do not ship a claim based only on the synthetic test.
+5. **Later:** host the optional coordinator, extract the producer SDK, build
+   producer adapters, and add XR clients. Share transport, identity, capability
+   negotiation, diagnostics and encoder work. Keep platform presentation and
+   producer capture specific to their respective adapters.

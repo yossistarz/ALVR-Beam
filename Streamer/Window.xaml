@@ -28,7 +28,7 @@
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
     <StackPanel Margin="26">
         <DockPanel DockPanel.Dock="Top" Margin="0,0,0,20">
-            <Button Name="SwitchButton" DockPanel.Dock="Right" Margin="10,0,0,0" Click="SwitchMode" Content="Switch to Direct"/>
+            <Button Name="SwitchButton" DockPanel.Dock="Right" Margin="10,0,0,0" Click="SwitchMode" Content="Start Direct"/>
             <Button Name="SteamButton" DockPanel.Dock="Right" Content="Start SteamVR" Click="Steam"/>
             <Button Name="DashboardButton" DockPanel.Dock="Right" Margin="0,0,10,0" Content="Open ALVR" Click="Dashboard"/>
             <TextBlock FontSize="20" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"><Run Foreground="#FF6535">ALVR</Run> Beam Streamer</TextBlock>
@@ -49,7 +49,37 @@
             </StackPanel>
         </Border>
         <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+            <WrapPanel Margin="0,0,0,10" VerticalAlignment="Center">
+                <TextBlock VerticalAlignment="Center" Foreground="#BCBCC3" Text="On startup" Margin="0,0,10,0"/>
+                <ComboBox Name="StartupMode" Width="190" Padding="8,5" SelectionChanged="StartupChanged">
+                    <ComboBoxItem Content="Choose on Beam"/>
+                    <ComboBoxItem Content="Direct"/>
+                    <ComboBoxItem Content="SteamVR"/>
+                </ComboBox>
+            </WrapPanel>
             <TextBlock Name="Transport" Foreground="#89EBC3" Text="SteamVR" Margin="0,0,0,6"/>
+            <Border Name="LinkApproval" Visibility="Collapsed" CornerRadius="8" Padding="12" Background="#302D37" Margin="0,4,0,12">
+                <StackPanel>
+                    <TextBlock Text="Pair for encrypted Direct" FontWeight="SemiBold"/>
+                    <TextBlock Name="LinkCode" FontFamily="Consolas" FontSize="24" Margin="0,6"/>
+                    <TextBlock Text="Compare on both screens. Saves this device for future connections, not PC input or ALVR trust." TextWrapping="Wrap" Margin="0,0,0,8"/>
+                    <StackPanel Orientation="Horizontal">
+                        <Button Content="Decline" Click="RejectLink"/>
+                        <Button Content="Codes match · Pair" Click="AllowLink" Background="#DA4215" Margin="8,0,0,0"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+            <Border Name="MenuApproval" Visibility="Collapsed" CornerRadius="8" Padding="12" Background="#302D37" Margin="0,4,0,12">
+                <StackPanel>
+                    <TextBlock Text="PC menu request · Compare the code on the Beam" FontWeight="SemiBold"/>
+                    <TextBlock Name="MenuCode" FontFamily="Consolas" FontSize="24" Margin="0,6"/>
+                    <TextBlock Text="Allow mode selection for this connection only. PC input and ALVR trust are separate." TextWrapping="Wrap" Margin="0,0,0,8"/>
+                    <StackPanel Orientation="Horizontal">
+                        <Button Content="Decline" Click="RejectMenu"/>
+                        <Button Name="AllowMenuButton" Content="Codes match · Allow menu" Click="AllowMenu" Background="#DA4215" Margin="8,0,0,0"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
             <WrapPanel Name="PacketOptions" Visibility="Collapsed" Margin="0,0,0,8">
                 <CheckBox Name="AutoPackets" Foreground="#F6F6F8" FontWeight="SemiBold"
                           Click="ChangePacketSizing" Content="Auto packet size" Margin="0,0,12,0"

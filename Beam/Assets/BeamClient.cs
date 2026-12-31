@@ -118,6 +118,7 @@ namespace Avtl
             hud.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
             hud.GetComponent<MeshRenderer>().sharedMaterial = hud.font.material;
             hud.fontSize = 48;
+            hud.richText = false;
             hud.characterSize = .007f;
             phone = new PhonePanel(Scan, Connect, Disconnect, Recenter, ToggleAudio, visibility, GlassesAction);
             Scan();
@@ -136,6 +137,7 @@ namespace Avtl
             background.enabled = live && mode != Tracking.None && !calibrating;
             hud.text = "ALVR  /  BEAM\n" + (mode == Tracking.None ? "Check tracking on Beam Pro" :
                 error != null ? "Check Beam Pro" : running ? status : "Choose a PC on Beam Pro");
+            if (menuOpen) DrawMenuHud();
         }
 
         sealed class ScanSocket : IDisposable
@@ -219,6 +221,7 @@ namespace Avtl
             scan = null;
             hosts.Clear();
             error = null;
+            ScanLink();
             try
             {
                 scan = new ScanSocket();
@@ -228,7 +231,7 @@ namespace Avtl
             }
             catch (Exception e) when (e is SocketException || e is AndroidJavaException)
             {
-                phone.ShowHosts(hosts, false);
+                phone.ShowHosts(hosts, linkScanning);
             }
         }
 
@@ -253,20 +256,37 @@ namespace Avtl
                 {
                     scan.Dispose();
                     scan = null;
-                    phone.ShowHosts(hosts, false);
+                    phone.ShowHosts(hosts, linkScanning);
                 }
             }
             catch (Exception e) when (e is SocketException || e is AndroidJavaException)
             {
                 scan?.Dispose();
                 scan = null;
-                phone.ShowHosts(hosts, false);
+                phone.ShowHosts(hosts, linkScanning);
             }
         }
 
         void Connect(DiscoveredPc pc)
         {
+            scan?.Dispose();
+            scan = null;
             selectedPc = pc;
+            error = null;
+            offerManual = false;
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+            if (pc.LinkId != null) { ConnectLink(); return; }
+            EndLink();
+            OpenMenu();
+#else
+            BeginVideo();
+#endif
+        }
+
+        void BeginVideo()
+        {
+            menuOpen = false;
+            phone.HideMenu();
             retried = false;
             confirmedServer = null;
             CheckVideo();
@@ -404,6 +424,8 @@ namespace Avtl
         void Disconnect()
         {
             CloseStream();
+            if (ReturnToMenu(null)) return;
+            CloseMenu();
             Scan();
             Refresh();
         }
@@ -444,6 +466,7 @@ namespace Avtl
             scan?.Dispose();
             scan = null;
             CloseStream();
+            if (ReturnToMenu(reason)) return;
             error = reason;
             Refresh();
         }
@@ -623,6 +646,8 @@ namespace Avtl
         void Update()
         {
             Discover();
+            PollLink();
+            PollMenu();
             if (probe != null) { PollVideo(); return; }
             if (alvr == null || !alvr.Running) return;
             if (live)
@@ -669,6 +694,7 @@ namespace Avtl
             if (!live && alvr.LastFrame > 0)
             {
                 live = true;
+                SaveMenuChoice();
                 nextNotice = 0;
                 stereo.mainTexture = alvr.Video;
                 status = "Streaming";
@@ -708,6 +734,15 @@ namespace Avtl
             if (!paused) { configured = false; return; }
             alvr?.SetMicrophone(0);
             if (GlassesOnly) return;
+            if (selectedPc?.LinkId != null && (menuOpen || probe != null || alvr?.Running == true))
+            {
+                CloseStream();
+                CloseMenu();
+                EndLink();
+                Refresh();
+                return;
+            }
+            if (menuOpen) { CloseMenu(); Scan(); Refresh(); }
             if (probe != null || alvr?.Running == true) Fail("Session paused. Reconnect to resume.");
         }
 
@@ -717,7 +752,9 @@ namespace Avtl
             EndCapture();
 #endif
             scan?.Dispose();
+            CloseMenu();
             CloseStream();
+            EndLink();
             overlay.Dispose();
             Destroy(screen);
             Destroy(stereo);

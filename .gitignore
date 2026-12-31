@@ -22,6 +22,7 @@
 /Beam/Assets/Plugins/Android/nractivitylife*-release.aar*
 /Beam/Assets/Plugins/Android/arm64-v8a/libXREALNativeSessionManager.so*
 /Beam/Assets/StreamingAssets/ALVR-LICENSE.txt*
+/Beam/Assets/StreamingAssets/DirectLink-NOTICES.txt*
 **/bin/
 **/obj/
 **/__pycache__/

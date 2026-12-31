@@ -20,8 +20,6 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
-dotnet test .\Tests\AVTL.Tests.csproj --nologo --verbosity minimal
-if ($LASTEXITCODE) { throw 'Session tests failed' }
 python .\Tests\Device\test_display.py
 if ($LASTEXITCODE) { throw 'Display detector tests failed' }
 $android = "$Editor\Data\PlaybackEngines\AndroidPlayer"
@@ -30,6 +28,17 @@ $classes = "$pwd\Build\DeviceTests\java"
 $sources = Get-ChildItem .\Beam\Assets\Plugins\Android -File -Filter '*.java'
 & "$android\OpenJDK\bin\javac.exe" -encoding UTF-8 -classpath $jar -d $classes $sources.FullName .\Tests\Device\PointerSources.java
 if ($LASTEXITCODE) { throw 'Android input compilation failed' }
+$previousMenuJava = $env:AVTL_MENU_JAVA
+$previousMenuClasses = $env:AVTL_MENU_CLASSES
+try {
+    $env:AVTL_MENU_JAVA = "$android\OpenJDK\bin\java.exe"
+    $env:AVTL_MENU_CLASSES = "$classes;$jar"
+    dotnet test .\Tests\AVTL.Tests.csproj --nologo --verbosity minimal
+    if ($LASTEXITCODE) { throw 'Session tests failed' }
+} finally {
+    $env:AVTL_MENU_JAVA = $previousMenuJava
+    $env:AVTL_MENU_CLASSES = $previousMenuClasses
+}
 & "$android\OpenJDK\bin\java.exe" -classpath "$classes;$jar" com.avtl.beam.PointerSources
 if ($LASTEXITCODE) { throw 'Android pointer capture tests failed' }
 $log = "$pwd\.deps\regression.log"

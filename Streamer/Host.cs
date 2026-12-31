@@ -22,12 +22,15 @@ public sealed class Host : IDisposable
     private readonly Tailnet tailnet = new();
     internal readonly PacketSizing Packets = new();
     internal bool IsTailnetPeer(IPAddress address) => tailnet.Route(address) != null;
+    internal string? LinkRoute { get; set; }
     public string? StreamRoute => streamingPeer is not { } peer ? null :
+        peer.Equals(DirectLink.Proxy) ? LinkRoute ?? "Direct QUIC" :
         tailnet.Route(peer) is string path ? Discovery.RouteLabel(path) :
         Discovery.IsTailAddress(peer) ? "Route unknown" : "Local";
     private volatile IPAddress? streamingPeer;
     private volatile bool beamLive;
-    private readonly bool direct;
+    private volatile bool direct;
+    private volatile Uri api;
     public bool BeamLive => beamLive;
     internal volatile int DirectAdapter;
     internal volatile bool DirectPacing;
@@ -55,9 +58,24 @@ public sealed class Host : IDisposable
 
     internal Host(int port)
     {
-        http.BaseAddress = new Uri($"http://127.0.0.1:{port}/api/");
+        api = new Uri($"http://127.0.0.1:{port}/api/");
         http.Timeout = TimeSpan.FromSeconds(3);
         http.DefaultRequestHeaders.Add("X-ALVR", "true");
+    }
+
+    internal void SelectBackend(int mode, bool automatic)
+    {
+        direct = mode == PcMenuState.Direct;
+        api = new Uri($"http://127.0.0.1:{(direct ? 18082 : 8082)}/api/");
+        AutomaticCompatibility = automatic;
+        restarting = verifying = false;
+        DirectAdapter = 0;
+        DirectPacing = false;
+        waiting.Clear();
+        streamingPeer = null;
+        beamLive = false;
+        SetVideoStatus(mode == 0 ? VideoProbe.Menu : VideoProbe.Waiting,
+            mode == 0 ? "Select a mode on the Beam or this PC." : "Waiting for ALVR video settings.");
     }
 
     // Only a streaming peer can request the dashboard/game flag.
@@ -98,7 +116,8 @@ public sealed class Host : IDisposable
                 // A reconnect can precede ALVR's disconnect notification. Wait for
                 // teardown instead of rejecting the same Beam or admitting a second peer.
                 bool returning = direct && snapshot.Status == VideoProbe.Busy && IsStreaming(request.RemoteEndPoint.Address);
-                bool stale = snapshot.Status != VideoProbe.Unavailable && now - snapshot.ReceivedAt > 2500 &&
+                bool stale = snapshot.Status != VideoProbe.Unavailable && snapshot.Status != VideoProbe.Menu &&
+                    now - snapshot.ReceivedAt > 2500 &&
                     (snapshot.Status == VideoProbe.Busy ? returning : snapshot.Status != VideoProbe.Waiting || direct);
                 string status = stale || returning ? VideoProbe.Waiting : snapshot.Status;
                 await udp.SendAsync(Encoding.ASCII.GetBytes(probe + " " + status),request.RemoteEndPoint,stop)
@@ -143,11 +162,11 @@ public sealed class Host : IDisposable
 
     private async Task WatchSession(CancellationToken stop)
     {
-        var version = await http.GetStringAsync("version", stop);
+        var version = await http.GetStringAsync(new Uri(api, "version"), stop);
         if (version.Trim() != "20.14.1") throw new InvalidOperationException($"ALVR {version} detected. Use 20.14.1.");
         using var socket = new ClientWebSocket();
         socket.Options.SetRequestHeader("X-ALVR", "true");
-        await socket.ConnectAsync(new Uri($"ws://127.0.0.1:{http.BaseAddress!.Port}/api/events"), stop);
+        await socket.ConnectAsync(new Uri($"ws://127.0.0.1:{api.Port}/api/events"), stop);
         server = Guid.NewGuid().ToString("N");
         restarting = false;
         await Send("GetSession", stop);
@@ -271,7 +290,7 @@ public sealed class Host : IDisposable
     private async Task Send(object request, CancellationToken stop)
     {
         // Rust's externally tagged enum requires the exact variant name, not web camelCase.
-        using var response = await http.PostAsJsonAsync("dashboard-request", request, JsonSerializerOptions.Default, stop);
+        using var response = await http.PostAsJsonAsync(new Uri(api, "dashboard-request"), request, JsonSerializerOptions.Default, stop);
         response.EnsureSuccessStatusCode();
     }
 

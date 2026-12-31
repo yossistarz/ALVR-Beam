@@ -1,0 +1,204 @@
+package main
+
+/*
+#include <stdint.h>
+*/
+import "C"
+
+import (
+	"context"
+	"encoding/json"
+	"sync"
+	"sync/atomic"
+	"unsafe"
+
+	punch "udpwholepunch.local/sdk"
+)
+
+type event struct {
+	Type                  string
+	ID, Name, Code, Route string `json:",omitempty"`
+	Paired                bool   `json:",omitempty"`
+	Request               uint64 `json:",omitempty"`
+}
+
+type node struct {
+	client  *punch.Client
+	server  bool
+	ctx     context.Context
+	close   context.CancelFunc
+	events  chan event
+	active  atomic.Pointer[bridge]
+	busy    atomic.Bool
+	mu      sync.Mutex
+	request uint64
+	answer  chan bool
+}
+
+var nodes sync.Map
+var serial atomic.Uint64
+
+func lookup(id C.uint64_t) *node {
+	v, _ := nodes.Load(uint64(id))
+	n, _ := v.(*node)
+	return n
+}
+
+func (n *node) emit(e event) {
+	select {
+	case n.events <- e:
+	case <-n.ctx.Done():
+	}
+}
+
+func (n *node) confirm(ctx context.Context, peer punch.Peer, code string) bool {
+	id := serial.Add(1)
+	answer := make(chan bool, 1)
+	n.mu.Lock()
+	if n.answer != nil {
+		n.mu.Unlock()
+		return false
+	}
+	n.request, n.answer = id, answer
+	n.mu.Unlock()
+	defer func() {
+		n.mu.Lock()
+		n.answer = nil
+		n.mu.Unlock()
+		n.emit(event{Type: "clear", Request: id})
+	}()
+	n.emit(event{Type: "confirm", Request: id, Code: code, Name: peer.Name})
+	select {
+	case ok := <-answer:
+		return ok
+	case <-ctx.Done():
+		return false
+	case <-n.ctx.Done():
+		return false
+	}
+}
+
+func (n *node) attach(ctx context.Context, peer punch.Peer, session *punch.Session) {
+	b := &bridge{server: n.server, ports: production, session: session}
+	if !n.active.CompareAndSwap(nil, b) {
+		return
+	}
+	err := b.run(ctx, func() {
+		n.emit(event{Type: "connected", ID: session.PeerID, Route: session.Provider + " / " + string(session.Route)})
+	})
+	n.active.CompareAndSwap(b, nil)
+	if err != nil {
+		n.emit(event{Type: "unavailable"})
+	} else {
+		n.emit(event{Type: "closed"})
+	}
+}
+
+//export beam_link_open
+func beam_link_open(raw *C.char, server C.int) C.uint64_t {
+	var settings punch.Settings
+	if raw == nil || json.Unmarshal([]byte(C.GoString(raw)), &settings) != nil {
+		return 0
+	}
+	opts, err := settings.Options()
+	if err != nil {
+		return 0
+	}
+	n := &node{server: server != 0, events: make(chan event, 128)}
+	n.ctx, n.close = context.WithCancel(context.Background())
+	opts.Confirm = n.confirm
+	n.client, err = punch.NewClient(opts)
+	if err != nil {
+		n.close()
+		return 0
+	}
+	id := serial.Add(1)
+	nodes.Store(id, n)
+	if n.server {
+		go n.client.Serve(n.ctx, n.attach)
+	}
+	return C.uint64_t(id)
+}
+
+//export beam_link_close
+func beam_link_close(id C.uint64_t) {
+	if v, ok := nodes.LoadAndDelete(uint64(id)); ok {
+		v.(*node).close()
+	}
+}
+
+//export beam_link_enable
+func beam_link_enable(id C.uint64_t, enabled C.int) C.int {
+	if n := lookup(id); n != nil && n.server {
+		if b := n.active.Load(); b != nil {
+			b.enabled.Store(enabled != 0)
+			return 1
+		}
+	}
+	return 0
+}
+
+//export beam_link_confirm
+func beam_link_confirm(id, request C.uint64_t, allow C.int) {
+	if n := lookup(id); n != nil {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		if n.request == uint64(request) && n.answer != nil {
+			select {
+			case n.answer <- allow != 0:
+			default:
+			}
+		}
+	}
+}
+
+//export beam_link_poll
+func beam_link_poll(id C.uint64_t, data unsafe.Pointer, capacity C.int) C.int {
+	if n := lookup(id); n != nil && data != nil {
+		select {
+		case e := <-n.events:
+			buf, _ := json.Marshal(e)
+			if len(buf) <= int(capacity) {
+				return C.int(copy(unsafe.Slice((*byte)(data), len(buf)), buf))
+			}
+		default:
+		}
+	}
+	return 0
+}
+
+//export beam_link_start
+func beam_link_start(id C.uint64_t, target *C.char, pair C.int) C.int {
+	n := lookup(id)
+	if n == nil || n.server || target == nil || !n.busy.CompareAndSwap(false, true) {
+		return 0
+	}
+	peer := C.GoString(target)
+	go func() {
+		defer n.busy.Store(false)
+		if peer == "" {
+			report, _ := n.client.Discover(n.ctx)
+			for _, d := range report.Devices {
+				n.emit(event{Type: "device", ID: d.ID, Name: d.Name, Paired: d.Paired})
+			}
+			n.emit(event{Type: "done"})
+			return
+		}
+		if pair != 0 {
+			if _, err := n.client.Pair(n.ctx, peer); err != nil {
+				n.emit(event{Type: "declined"})
+				return
+			}
+		}
+		s, err := n.client.Connect(n.ctx, peer)
+		if err != nil {
+			n.emit(event{Type: "failed"})
+			return
+		}
+		defer s.Close()
+		n.attach(n.ctx, punch.Peer{ID: peer}, s)
+	}()
+	return 1
+}
+
+func main() {}

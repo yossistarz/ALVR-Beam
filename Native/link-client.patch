@@ -1,0 +1,35 @@
+diff --git a/alvr/client_core/src/sockets.rs b/alvr/client_core/src/sockets.rs
+index 8978999..05c6cbb 100644
+--- a/alvr/client_core/src/sockets.rs
++++ b/alvr/client_core/src/sockets.rs
+@@ -33,8 +33,13 @@ impl AnnouncerSocket {
+     }
+ 
+     pub fn announce_broadcast(&self) -> Result<()> {
++        let port = if selected_host() == Ipv4Addr::new(127, 0, 0, 2) {
++            29943
++        } else {
++            CONTROL_PORT
++        };
+         self.socket
+-            .send_to(&self.packet, (selected_host(), CONTROL_PORT))?;
++            .send_to(&self.packet, (selected_host(), port))?;
+ 
+         Ok(())
+     }
+diff --git a/alvr/sockets/src/backend/udp.rs b/alvr/sockets/src/backend/udp.rs
+index 04ad174..aca983b 100644
+--- a/alvr/sockets/src/backend/udp.rs
++++ b/alvr/sockets/src/backend/udp.rs
+@@ -35,6 +35,11 @@ pub fn connect(
+     port: u16,
+     timeout: Duration,
+ ) -> Result<(UdpSocket, Socket)> {
++    let port = if peer_ip == std::net::Ipv4Addr::new(127, 0, 0, 2) && port == 29945 {
++        29944
++    } else {
++        port
++    };
+     socket.connect((peer_ip, port))?;
+     socket.set_read_timeout(Some(timeout))?;
+ 

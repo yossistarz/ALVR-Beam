@@ -30,9 +30,10 @@ namespace Avtl
         public static void Build()
         {
             VerifyProjections();
-            foreach (string name in new[] { "libalvr_client_core", "libavtl" })
+            foreach (string name in new[] { "libalvr_client_core", "libavtl", "libbeam_link" })
             {
                 var path = $"Assets/Plugins/Android/arm64-v8a/{name}.so";
+                if (name == "libbeam_link" && !File.Exists(path)) continue;
                 if (!(AssetImporter.GetAtPath(path) is PluginImporter plugin))
                     throw new BuildFailedException($"Missing {path}. Run Native\\Build.ps1.");
                 plugin.SetCompatibleWithAnyPlatform(false);
@@ -44,8 +45,8 @@ namespace Avtl
 
             PlayerSettings.companyName = "AVTL";
             PlayerSettings.productName = "ALVR Beam";
-            PlayerSettings.bundleVersion = "0.14.3";
-            PlayerSettings.Android.bundleVersionCode = 40;
+            PlayerSettings.bundleVersion = "0.15.0";
+            PlayerSettings.Android.bundleVersionCode = 41;
             PlayerSettings.Android.optimizedFramePacing = false;
             PlayerSettings.SetApplicationIdentifier(NamedBuildTarget.Android, "com.avtl.beam");
             PlayerSettings.SetScriptingBackend(NamedBuildTarget.Android, ScriptingImplementation.IL2CPP);

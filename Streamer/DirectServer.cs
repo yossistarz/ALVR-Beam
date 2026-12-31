@@ -129,11 +129,17 @@ internal sealed class DirectServer(BeamExchange exchange, string? ffmpeg, string
     private long latest;
     private bool connected, calibrated;
 
+    private static bool environmentReady;
     public static void Initialize(string directory)
     {
-        Directory.CreateDirectory(directory);
-        alvr_initialize_environment(directory,directory);
-        alvr_initialize_logging(0,0);
+        // ALVR's process-wide filesystem layout and logger are write-once.
+        if (!environmentReady)
+        {
+            Directory.CreateDirectory(directory);
+            alvr_initialize_environment(directory,directory);
+            alvr_initialize_logging(0,0);
+            environmentReady = true;
+        }
         alvr_initialize();
     }
 

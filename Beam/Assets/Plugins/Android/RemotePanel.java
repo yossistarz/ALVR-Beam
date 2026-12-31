@@ -325,7 +325,7 @@ final class RemotePanel extends LinearLayout {
             case "access": case "glasses": case "bluetooth": permissionPage(); break;
             case "end":
                 title("End stream?");
-                text(this,"Your PC input pairing and display preferences will be remembered.",15,GRAY,0,12);
+                text(this,"Return to the PC menu. Your PC input pairing and display preferences will be remembered.",15,GRAY,0,12);
                 primary("End stream",() -> pc.action("end"));
                 button(this,"Cancel",48,10,() -> go("remote"));
                 break;
