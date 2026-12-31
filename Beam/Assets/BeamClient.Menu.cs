@@ -31,6 +31,7 @@ namespace Avtl
 #if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
             var data = PlayerPrefs.GetString("pc.recent", "");
             if (data.Length != 0) recent = JsonUtility.FromJson<History>(data);
+            LoadBook();
 #endif
         }
 
@@ -65,6 +66,9 @@ namespace Avtl
             }
             if (!linkScanning) list.AddRange(linkHosts);
             phone.ShowHosts(list, scanning);
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+            HomeHosts(list,scanning);
+#endif
         }
 
         void EndLink()
@@ -130,9 +134,18 @@ namespace Avtl
                 var item = JsonUtility.FromJson<DirectLink.Message>(json);
                 switch (item.Type)
                 {
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+                    case "paired":
+                        book.Remember(item.Name,direct:item.ID);
+                        SaveBook();
+                        break;
+#endif
                     case "saved":
                     case "device":
                         if (!linkScanning || linkConnecting) break;
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+                        if (item.Paired) book.Remember(item.Name,direct:item.ID,imported:true);
+#endif
                         linkHosts.RemoveAll(h => h.LinkId == item.ID);
                         if (linkHosts.Count < 64)
                             linkHosts.Add(DiscoveredPc.NetworkPeer(item.ID,item.Name,item.Paired,
@@ -140,6 +153,9 @@ namespace Avtl
                         break;
                     case "done":
                         linkScanning = false;
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+                        SaveBook();
+#endif
                         if (!linkConnecting) ShowComputers(scan != null);
                         break;
                     case "confirm":
@@ -295,6 +311,10 @@ namespace Avtl
         {
             if (menuId != null && options != null && !string.IsNullOrEmpty(options.pc))
             {
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+                book.Remember(options.pc,direct:selectedPc.LinkId,server:menuId,headset:menuId,connected:true);
+                SaveBook();
+#endif
                 recent.pcs.RemoveAll(pc => pc.id == menuId);
                 recent.pcs.Insert(0, new RecentPc { id = menuId, name = options.pc,
                     tag = selectedPc.LinkId?.Substring(0,32) ?? selectedPc.LinkTag });
@@ -353,6 +373,9 @@ namespace Avtl
         void RenderMenu()
         {
             if (!menuOpen) return;
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+            panelId=Guid.NewGuid().ToString("N");
+#endif
             if (options != null && !options.Allows(highlighted))
                 highlighted = options.Allows(options.active) ? options.active :
                     options.Allows(PcMenuState.Direct) ? PcMenuState.Direct :

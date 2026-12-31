@@ -117,7 +117,7 @@ func (n *node) attach(ctx context.Context, peer punch.Peer, session *punch.Sessi
 		return
 	}
 	err := b.run(ctx, func() {
-		n.emit(event{Type: "connected", ID: session.PeerID, Route: session.Provider + " / " + string(session.Route)})
+		n.emit(event{Type: "connected", ID: session.PeerID, Name: peer.Name, Route: session.Provider + " / " + string(session.Route)})
 	})
 	n.active.CompareAndSwap(b, nil)
 	if err != nil {
@@ -141,6 +141,9 @@ func beam_link_open(raw *C.char, server C.int) C.uint64_t {
 		return 0
 	}
 	n := &node{server: server != 0, events: make(chan event, 128)}
+	if !n.server {
+		opts.Transport.UDPReadBuffer = mediaReadBuffer
+	}
 	if n.server && settings.SharedTailnet {
 		for _, provider := range opts.Providers {
 			if ts, ok := provider.(*punch.Tailscale); ok {
@@ -150,6 +153,11 @@ func beam_link_open(raw *C.char, server C.int) C.uint64_t {
 	}
 	n.ctx, n.close = context.WithCancel(context.Background())
 	opts.Confirm = n.confirm
+	opts.OnPair = func(peer punch.Peer, err error) {
+		if err == nil {
+			n.emit(event{Type: "paired", ID: peer.ID, Name: peer.Name})
+		}
+	}
 	n.client, err = punch.NewClient(opts)
 	if err != nil {
 		n.close()
@@ -159,9 +167,29 @@ func beam_link_open(raw *C.char, server C.int) C.uint64_t {
 	nodes.Store(id, n)
 	if n.server {
 		n.emit(event{Type: "identity", ID: n.client.Self().ID})
-		go n.client.Serve(n.ctx, n.attach)
+		go func() {
+			for _, p := range n.client.Paired() {
+				n.emit(event{Type: "saved", ID: p.ID, Name: p.Name, Paired: true})
+			}
+			n.client.Serve(n.ctx, n.attach)
+		}()
 	}
 	return C.uint64_t(id)
+}
+
+//export beam_link_forget
+func beam_link_forget(id C.uint64_t, peer *C.char) C.int {
+	n := lookup(id)
+	if n == nil || peer == nil {
+		return 0
+	}
+	key := C.GoString(peer)
+	for _, p := range n.client.Paired() {
+		if p.ID == key && n.client.Forget(key) == nil {
+			return 1
+		}
+	}
+	return 0
 }
 
 //export beam_link_tailnet
@@ -249,10 +277,12 @@ func beam_link_start(id C.uint64_t, target *C.char, pair C.int) C.int {
 			return
 		}
 		if pair != 0 {
-			if _, err := n.client.Pair(n.ctx, peer); err != nil {
+			device, err := n.client.Pair(n.ctx, peer)
+			if err != nil {
 				n.emit(event{Type: "declined"})
 				return
 			}
+			n.emit(event{Type: "paired", ID: device.ID, Name: device.Name})
 		}
 		s, err := n.client.Connect(n.ctx, peer)
 		if err != nil {

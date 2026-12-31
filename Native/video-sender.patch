@@ -1,0 +1,236 @@
+diff --git a/alvr/server_core/src/connection.rs b/alvr/server_core/src/connection.rs
+index 991deaa..0a81eb0 100644
+--- a/alvr/server_core/src/connection.rs
++++ b/alvr/server_core/src/connection.rs
+@@ -1027,7 +1027,11 @@ fn connection_pipeline(
+     let (video_channel_sender, video_channel_receiver) =
+         std::sync::mpsc::sync_channel(initial_settings.connection.max_queued_server_video_frames);
+     crate::set_depth_request(false);
+-    *ctx.video_channel_sender.lock() = Some(video_channel_sender);
++    *ctx.video_channel_sender.lock() = Some(crate::VideoChannel {
++        sender: video_channel_sender,
++        link,
++        waiting_for_idr: true,
++    });
+     *ctx.haptics_sender.lock() = Some(haptics_sender);
+
+     let video_send_thread = thread::spawn({
+@@ -1047,7 +1051,7 @@ fn connection_pipeline(
+                 buffer
+                     .get_range_mut(0, payload.len())
+                     .copy_from_slice(&payload);
+-                if video_sender.send(buffer).is_ok() {
++                if video_sender.send_batched(buffer, link).is_ok() {
+                     if let Some(stats) = &mut *ctx.statistics_manager.write() {
+                         stats.report_video_sent(payload.len(), depth_bytes, depth_size);
+                     }
+diff --git a/alvr/server_core/src/lib.rs b/alvr/server_core/src/lib.rs
+index 632b038..03f3842 100644
+--- a/alvr/server_core/src/lib.rs
++++ b/alvr/server_core/src/lib.rs
+@@ -80,7 +80,6 @@ use std::{
+     fs::File,
+     io::Write,
+     sync::{
+-        atomic::{AtomicBool, Ordering},
+         mpsc::{self, SyncSender, TrySendError},
+         Arc, OnceLock,
+     },
+@@ -137,6 +136,12 @@ pub enum ServerCoreEvent {
+     RestartPending,
+ }
+
++struct VideoChannel {
++    sender: SyncSender<VideoPacket>,
++    link: bool,
++    waiting_for_idr: bool,
++}
++
+ pub struct ConnectionContext {
+     events_sender: mpsc::Sender<ServerCoreEvent>,
+     statistics_manager: RwLock<Option<StatisticsManager>>,
+@@ -147,7 +152,7 @@ pub struct ConnectionContext {
+     video_recording_file: Mutex<Option<File>>,
+     connection_threads: Mutex<Vec<JoinHandle<()>>>,
+     clients_to_be_removed: Mutex<HashSet<String>>,
+-    video_channel_sender: Mutex<Option<SyncSender<VideoPacket>>>,
++    video_channel_sender: Mutex<Option<VideoChannel>>,
+     haptics_sender: Mutex<Option<StreamSender<Haptics>>>,
+ }
+
+@@ -425,15 +430,13 @@ impl ServerCoreContext {
+             None => nal_buffer,
+         };
+
+-        // start in the corrupts state, the client didn't receive the initial IDR yet.
+-        static STREAM_CORRUPTED: AtomicBool = AtomicBool::new(true);
+         static LAST_IDR_INSTANT: Lazy<Mutex<Instant>> = Lazy::new(|| Mutex::new(Instant::now()));
+
+-        if let Some(sender) = &*self.connection_context.video_channel_sender.lock() {
++        if let Some(channel) = self.connection_context.video_channel_sender.lock().as_mut() {
+             let buffer_size = nal_buffer.len();
+
+             if is_idr {
+-                STREAM_CORRUPTED.store(false, Ordering::SeqCst);
++                channel.waiting_for_idr = false;
+             }
+
+             if let Switch::Enabled(config) = &SESSION_MANAGER
+@@ -461,12 +464,13 @@ impl ServerCoreContext {
+                 }
+             }
+
+-            if !STREAM_CORRUPTED.load(Ordering::SeqCst)
+-                || !SESSION_MANAGER
++            // Queue drops precede shard numbering, so the receiver cannot see this gap.
++            if !channel.waiting_for_idr
++                || (!channel.link && !SESSION_MANAGER
+                     .read()
+                     .settings()
+                     .connection
+-                    .avoid_video_glitching
++                    .avoid_video_glitching)
+             {
+                 if let Some(sender) = &*self.connection_context.video_mirror_sender.lock() {
+                     sender.send(nal_buffer.clone()).ok();
+@@ -477,7 +481,7 @@ impl ServerCoreContext {
+                 }
+
+                 if matches!(
+-                    sender.try_send(VideoPacket {
++                    channel.sender.try_send(VideoPacket {
+                         header: VideoPacketHeader {
+                             timestamp: target_timestamp,
+                             is_idr
+@@ -488,7 +492,7 @@ impl ServerCoreContext {
+                     }),
+                     Err(TrySendError::Full(_))
+                 ) {
+-                    STREAM_CORRUPTED.store(true, Ordering::SeqCst);
++                    channel.waiting_for_idr = true;
+                     self.connection_context
+                         .events_sender
+                         .send(ServerCoreEvent::RequestIDR)
+diff --git a/alvr/sockets/src/stream_socket.rs b/alvr/sockets/src/stream_socket.rs
+index 7243706..cf2e210 100644
+--- a/alvr/sockets/src/stream_socket.rs
++++ b/alvr/sockets/src/stream_socket.rs
+@@ -29,7 +29,7 @@ use std::{
+     mem,
+     net::{IpAddr, TcpListener, UdpSocket},
+     sync::{mpsc, Arc, Weak},
+-    time::Duration,
++    time::{Duration, Instant},
+ };
+
+ const SHARD_PREFIX_SIZE: usize = mem::size_of::<u32>() // packet length - field itself (4 bytes)
+@@ -90,16 +90,25 @@ pub struct StreamSender<H> {
+     inner: Weak<Mutex<Box<dyn SocketWriter>>>,
+     stream_id: u16,
+     max_packet_size: usize,
+-    // if the packet index overflows the worst that happens is a false positive packet loss
+     next_packet_index: u32,
+     used_buffers: Vec<Vec<u8>>,
+     _phantom: PhantomData<H>,
+ }
+
++fn video_batch_size(shards: usize) -> usize {
++    // At 1099 bytes per shard, 24/ms supports ~211 Mbps. Use at most
++    // six batches so a large IDR doesn't build up a queue of future frames.
++    shards.div_ceil(6).max(24)
++}
++
+ impl<H> StreamSender<H> {
++    pub fn send(&mut self, buffer: Buffer<H>) -> Result<()> {
++        self.send_batched(buffer, false)
++    }
++
+     /// Shard and send a buffer with zero copies and zero allocations.
+     /// The prefix of each shard is written over the previously sent shard to avoid reallocations.
+-    pub fn send(&mut self, mut buffer: Buffer<H>) -> Result<()> {
++    pub fn send_batched(&mut self, mut buffer: Buffer<H>, pace_video: bool) -> Result<()> {
+         let writer = self
+             .inner
+             .upgrade()
+@@ -109,7 +118,21 @@ impl<H> StreamSender<H> {
+         let data_size = actual_buffer_size - SHARD_PREFIX_SIZE;
+         let shards_count = (data_size as f32 / max_shard_data_size as f32).ceil() as usize;
+
++        // A failed write may have left a partial frame on the receiver.
++        // Never reuse that index for the next frame.
++        let packet_index = self.next_packet_index;
++        self.next_packet_index = packet_index.wrapping_add(1);
++        let start = pace_video.then(Instant::now);
++        let batch = video_batch_size(shards_count);
+         for idx in 0..shards_count {
++            if let Some(start) = start {
++                if idx != 0 && idx % batch == 0 {
++                    let deadline = Duration::from_millis((idx / batch) as u64);
++                    if let Some(wait) = deadline.checked_sub(start.elapsed()) {
++                        std::thread::sleep(wait);
++                    }
++                }
++            }
+             // this overlaps with the previous shard, this is intended behavior and allows to
+             // reduce allocations
+             let packet_start_position = idx * max_shard_data_size;
+@@ -126,15 +149,13 @@ impl<H> StreamSender<H> {
+             sub_buffer[0..4]
+                 .copy_from_slice(&((packet_length - mem::size_of::<u32>()) as u32).to_be_bytes());
+             sub_buffer[4..6].copy_from_slice(&self.stream_id.to_be_bytes());
+-            sub_buffer[6..10].copy_from_slice(&self.next_packet_index.to_be_bytes());
++            sub_buffer[6..10].copy_from_slice(&packet_index.to_be_bytes());
+             sub_buffer[10..14].copy_from_slice(&(shards_count as u32).to_be_bytes());
+             sub_buffer[14..18].copy_from_slice(&(idx as u32).to_be_bytes());
+
+             writer.lock().send(&sub_buffer[..packet_length])?;
+         }
+
+-        self.next_packet_index += 1;
+-
+         self.used_buffers.push(buffer.inner);
+
+         Ok(())
+@@ -266,6 +287,42 @@ impl<H: DeserializeOwned + Serialize> StreamReceiver<H> {
+     }
+ }
+
++#[test]
++fn direct_partial_video_failure_keeps_frames_separate_and_paced() {
++    struct Capture(Vec<(u32, Instant)>);
++    impl SocketWriter for Capture {
++        fn send(&mut self, shard: &[u8]) -> Result<()> {
++            let index = u32::from_be_bytes(shard[6..10].try_into().unwrap());
++            self.0.push((index, Instant::now()));
++            match self.0.len() {
++                2 => return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock).into()),
++                3 => assert_ne!(index, self.0[0].0),
++                51 => {
++                    assert_eq!(index, self.0[2].0);
++                    assert!(self.0[2].1.elapsed() >= Duration::from_millis(1));
++                }
++                _ => (),
++            }
++            Ok(())
++        }
++    }
++    let writer: Arc<Mutex<Box<dyn SocketWriter>>> =
++        Arc::new(Mutex::new(Box::new(Capture(Vec::new()))));
++    let mut sender = StreamSender {
++        inner: Arc::downgrade(&writer),
++        stream_id: 3,
++        max_packet_size: 1099,
++        next_packet_index: u32::MAX,
++        used_buffers: Vec::new(),
++        _phantom: PhantomData,
++    };
++    for failed in [true, false] {
++        let mut buffer = sender.get_buffer(&42u32).unwrap();
++        buffer.set_len(64 * 1024);
++        assert_eq!(sender.send_batched(buffer, true).is_err(), failed);
++    }
++}
++
+ #[test]
+ fn direct_reconnect_releases_media_even_with_retained_sender() {
+     let local = std::net::Ipv4Addr::LOCALHOST;

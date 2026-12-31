@@ -42,6 +42,16 @@ public final class PcMenu extends Thread {
         return !id.isEmpty() && new InputPairings(activity.getNoBackupFilesDir()).canResume(id);
     }
 
+    public static String[] savedInputs(Activity activity) {
+        return new InputPairings(activity.getNoBackupFilesDir()).savedIds();
+    }
+
+    public static boolean forgetInput(Activity activity, String id) throws IOException {
+        if (!new InputPairings(activity.getNoBackupFilesDir()).forget(id)) return false;
+        activity.getSharedPreferences("pc-input",0).edit().remove(id).apply();
+        return true;
+    }
+
     PcMenu(File folder, String host, int port, String expected) {
         super("AVTL-PC-menu");
         this.host = host;

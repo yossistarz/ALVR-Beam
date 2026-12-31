@@ -13,8 +13,10 @@ internal sealed class PcMenuServer
     private static readonly JsonSerializerOptions Wire = new() { IncludeFields = true };
     private readonly object gate = new();
     private CancellationTokenSource? session;
+    private byte[]? sessionDigest;
     private TaskCompletionSource<bool>? decision;
     internal event Action<string?>? Approval;
+    internal event Action<string>? DirectInputRecognized;
     internal Func<byte, CancellationToken, Task<PcMenuState>>? Request { get; set; }
     internal Func<bool,bool>? DirectGate { get; set; }
 
@@ -26,9 +28,11 @@ internal sealed class PcMenuServer
         }
     }
 
-    internal void Disconnect()
+    internal void Disconnect(byte[]? digest = null)
     {
-        lock (gate) session?.Cancel();
+        lock (gate)
+            if (digest == null || sessionDigest != null && CryptographicOperations.FixedTimeEquals(digest,sessionDigest))
+                session?.Cancel();
     }
 
     internal async Task Serve(SslStream tls, X509Certificate2 certificate, Func<byte[],bool> recognized,
@@ -48,6 +52,7 @@ internal sealed class PcMenuServer
         {
             if (session != null) return;
             session = lifetime;
+            sessionDigest = digest;
         }
         Task<int>? pending = null;
         bool enabled = false;
@@ -98,6 +103,8 @@ internal sealed class PcMenuServer
                 lock (gate) decision = null;
                 Approval?.Invoke(null);
             }
+            if (secureDirect && digest != null)
+                DirectInputRecognized?.Invoke(Convert.ToHexStringLower(SHA256.HashData(digest)));
             await tls.WriteAsync(new byte[] { 1 }, stop);
             while (!stop.IsCancellationRequested)
             {
@@ -144,6 +151,7 @@ internal sealed class PcMenuServer
             {
                 if (decision != null) Approval?.Invoke(null);
                 session = null;
+                sessionDigest = null;
                 decision = null;
             }
         }

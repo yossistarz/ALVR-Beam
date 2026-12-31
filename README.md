@@ -12,7 +12,7 @@ Starting with V0.13.0 the ZIP includes both modes. For **Direct**, exit SteamVR 
 
 ## Build on Windows
 
-Install Git, PowerShell 7.4+, .NET 10 SDK, Visual Studio 2022 with **Desktop development with C++** and a Windows SDK, and a licensed Unity **6000.3.5f2** with Android Build Support, OpenJDK, NDK, SDK platform 36 and build-tools 36.0.0.
+Install Git, PowerShell 7.4+, .NET 10 SDK, Visual Studio 2022 with **Desktop development with C++** and a Windows SDK, and a licensed Unity **6000.3.5f2** with Android Build Support, OpenJDK, NDK, SDK platform 36 and build-tools 36.0.0. The redesigned Streamer uses the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/); keep the `runtimes` directory and WebView2 DLLs with the executable.
 
 ```bat
 git clone --recurse-submodules https://github.com/yossistarz/ALVR-Beam.git
@@ -26,10 +26,10 @@ run.bat
 
 ## Direct mode (experimental, Windows x64)
 
-**Encrypted Direct (experimental):** Both V0.15.2 release packages
+**Encrypted Direct (experimental):** Both V0.16.0 release packages
 include the adapter. To build from source, use the separate
 `UdpWholePunchSdk` checkout beside this repository or set `BEAM_PUNCH_SDK`
-to its absolute path. Use its Go 1.27.5 and LLVM-MinGW toolchain. Rebuild
+to its absolute path. Use a revision with `Config.UDPReadBuffer` and its Go 1.27.5 and LLVM-MinGW toolchain. Rebuild
 Android without `-ReuseNative` and build the Windows companion with `-Direct`.
 Without the SDK checkout a clean build supports only the original network path.
 
@@ -118,9 +118,13 @@ The capture reads Unity's stereo texture array before XREAL timewarp. The motion
 
 ## Connect
 
+**Current source build:** [Preview both screens](mock/manage.html) locally. The preview uses simulated devices; the apps render the same local CSS and SVGs with real state. **Overview** on Windows and **Computers** on the Beam show currently reachable devices. Refresh with the circular arrow or wait for the next 10-second scan. **Open ALVR** opens or refocuses the dashboard for the current mode. In **Settings**, choose a producer with **Choose app**, or click the selected producer to start it.
+
+**Devices** on Windows and **Manage** on the Beam retain offline devices and local pairing history. Select a record to rename it, revoke one permission, or forget it locally. Forgetting does not erase the record on the other endpoint. The PC controls ALVR trust; if a backend is stopped, its removal is queued until that backend is available. Older records without a shared verified identity can appear separately until the next authenticated connection. Imported records do not have historical pairing dates.
+
 1. `run.bat` opens the Windows companion. **On startup > Choose on Beam** waits without launching a video backend. You can also start in Direct or SteamVR mode. Windows mode buttons update the saved preference. `--auto`, `--direct` and `--steamvr` override it for one launch. For SteamVR, set up the **ALVR Dashboard 20.14.1** driver on the PC first. Use only one Dashboard installation at a time.
 2. Install `Build\ALVR-Beam.apk` on the Beam Pro. With a previously authorized Android device, use `adb -s DEVICE install -r Build\ALVR-Beam.apk`. An update requires the same signing key.
-3. Launch **ALVR Beam** from **MyGlasses**. Select a computer under **My PCs** or **New on Wi-Fi**, then choose **Direct** or **SteamVR** and use the highlighted action. The circular arrow rescans. Use both V0.15.2 apps for grouped routes; older versions can appear separately. [Preview the start screen](mock/start.html) by opening it locally.
+3. Launch **ALVR Beam** from **MyGlasses**. Select a computer under **Available PCs**, choose **Direct** or **SteamVR**, and use the highlighted action. The list refreshes automatically while visible; the circular arrow rescans immediately. Use **Manage** to review or forget saved devices even when they're offline. Install both V0.16.0 apps for the updated menus and Direct video recovery. [Preview the start screen](mock/start.html) by opening it locally.
 4. A saved input pairing authenticates the menu over TLS. Otherwise compare the menu code on both devices for this connection only. This does not pair input or authorize ALVR. The chosen mode starts after approval if available. Match the ALVR client ID on Windows before granting trust. A Direct producer can be configured with **Choose app** and optional auto-start on Windows; its executable is never selected by the Beam. With an older companion use **Use current PC mode** to keep its existing video workflow.
 5. **Remember choice** saves the mode for this certificate-derived server ID after the first decoded frame. **End stream** returns to the connected menu; turn remembering off there to choose again next time. **Disconnect PC** leaves the menu and resumes discovery.
 6. For PC input, compare the separate code and confirm on **both** devices while streaming. Use the phone keyboard or touchpad without accessories, or pair peripherals in Android Bluetooth settings. The gear opens permissions, pointer height, overlay and stabilization. [Try the offline UI mock](mock/remote.html) by opening it locally in a browser.

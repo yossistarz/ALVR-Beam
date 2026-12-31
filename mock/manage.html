@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ALVR Beam · Streamer &amp; paired devices</title>
+  <link rel="stylesheet" href="../Beam/Assets/StreamingAssets/Panels/manage.css">
+  <link rel="stylesheet" href="../Beam/Assets/StreamingAssets/Panels/computers.css">
+  <script src="../Beam/Assets/StreamingAssets/Panels/computers.js" defer></script>
+  <script src="refresh.js" defer></script>
+  <script src="../Beam/Assets/StreamingAssets/Panels/views.js" defer></script>
+  <script src="manage.js" defer></script>
+</head>
+<body>
+  <header class="lab">
+    <strong>ALVR <span>Beam</span></strong><small>Interactive preview</small>
+    <div class="switcher">
+      <button data-view="both">Both</button>
+      <button data-view="pc">Windows</button>
+      <button data-view="phone">Beam Pro</button>
+    </div>
+    <button id="offline" aria-pressed="false">All offline</button>
+    <button id="reset">Reset</button>
+  </header>
+  <main>
+    <section id="pc" class="device" aria-label="Windows Streamer"></section>
+    <section id="phone" class="device" aria-label="Beam Pro"></section>
+  </main>
+  <footer>Simulated devices only · Choose a PC and mode on the Beam. Try All offline, then Manage to review saved devices.</footer>
+</body>
+</html>

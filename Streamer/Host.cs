@@ -18,6 +18,13 @@ public sealed class Host : IDisposable
 {
     private readonly HttpClient http = new(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false });
     private readonly ConcurrentDictionary<string, (IPEndPoint Peer, long Time)> waiting = new();
+    private readonly ConcurrentDictionary<IPAddress,long> visible = new();
+    internal IPAddress[] Nearby()
+    {
+        foreach (var entry in visible)
+            if (Environment.TickCount64 - entry.Value > 24000) visible.TryRemove(entry);
+        return visible.Keys.ToArray();
+    }
     private UdpClient? advertiser;
     private readonly Tailnet tailnet = new();
     internal readonly PacketSizing Packets = new();
@@ -117,6 +124,9 @@ public sealed class Host : IDisposable
                 await udp.SendAsync(identity, request.RemoteEndPoint, stop).ConfigureAwait(false);
             else if (ServerId != null && request.Buffer.AsSpan().SequenceEqual(catalog))
             {
+                var address = request.RemoteEndPoint.Address;
+                if (!IPAddress.IsLoopback(address) && (visible.Count < 64 || visible.ContainsKey(address)))
+                    visible[address] = Environment.TickCount64;
                 var row = $"{Discovery.CatalogPrefix}{ServerId} {LinkTag ?? "-"} {ActiveMode} {Environment.MachineName}";
                 await udp.SendAsync(Encoding.UTF8.GetBytes(row), request.RemoteEndPoint, stop).ConfigureAwait(false);
             }
@@ -297,6 +307,9 @@ public sealed class Host : IDisposable
 
     public Task UpdateClient(Client client, bool trust, CancellationToken stop) =>
         Send(new { UpdateClientList = new { hostname = client.Id, action = trust ? "Trust" : "RemoveEntry" } }, stop);
+
+    internal Task EndStream(Client client, CancellationToken stop) =>
+        Send(new { UpdateClientList = new { hostname = client.Id, action = new { SetConnectionState = "Disconnecting" } } }, stop);
 
     private async Task Send(object request, CancellationToken stop)
     {

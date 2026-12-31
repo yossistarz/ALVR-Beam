@@ -36,6 +36,9 @@ namespace Avtl
         static extern ulong beam_link_open([MarshalAs(UnmanagedType.LPUTF8Str)] string settings, int server);
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         static extern void beam_link_close(ulong handle);
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        static extern int beam_link_forget(ulong handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string peer);
+        internal bool Forget(string peer) => beam_link_forget(handle, peer) == 1;
 #if WINDOWS
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         static extern void beam_link_tailnet(ulong handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string addresses);

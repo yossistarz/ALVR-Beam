@@ -5,13 +5,7 @@ const icons = {
   plus: 'M12 5v14M5 12h14',
   pc: 'M3 4h18v13H3zM12 17v4M7 21h10',
   laptop: 'M4 5h16v12H4zM4 17l-3 3h22l-3-3',
-  next: 'M9 6l6 6-6 6',
-  direct: 'M4 4h16v16H4zM9 15l7-7M10 8h6v6',
-  vr: 'M6 5h12q3 0 3.5 4l1 7q0 3-3.5 3h-2l-3-4h-4l-3 4H5q-3.5 0-3.5-3l1-7Q3 5 6 5zM7 10h.1M17 10h.1',
-  lock: 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 15v2',
-  wifi: 'M2 8q10-9 20 0M5.5 12q6.5-6 13 0M9 16q3-3 6 0M12 20h.1',
-  info: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v6M12 7v.1',
-  arrow: 'M4 12h16m-6-6 6 6-6 6'
+  next: 'M9 6l6 6-6 6'
 };
 const icon = name => `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
   stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[name]}"/></svg>`;
@@ -26,45 +20,33 @@ const devices = [
 let selected = devices[0], phase = 'home';
 const mode = () => selected.vr ? 'SteamVR' : 'Direct';
 const needsPair = () => !selected.vr && !selected.paired;
-const unavailable = () => !selected.online || (needsPair() && selected.remote);
-const action = () => !selected.online ? 'PC offline' : unavailable() ? 'Pairing required on local network' :
-  needsPair() ? 'Pair for Direct' : selected.vr && selected.resume ? 'Resume SteamVR' :
-  selected.vr ? 'Start SteamVR' : 'Start Direct Connection';
-const route = () => !selected.online ? 'Open ALVR Beam Streamer on this PC' :
-  unavailable() ? 'How to pair for remote Direct' :
-  needsPair() ? 'Wi-Fi · One-time network pairing' :
-  selected.vr ? `${selected.remote ? 'Tailscale' : 'Wi-Fi'} · SteamVR via ALVR` : 'Wi-Fi · Encrypted Direct';
-
-function controls() {
-  return `<div class="action">
-    <div class="modes" role="group" aria-label="Stream mode">
-      <button data-mode="direct" aria-pressed="${!selected.vr}">${icon('direct')}Direct</button>
-      <button data-mode="vr" aria-pressed="${!!selected.vr}">${icon('vr')}SteamVR</button>
-    </div>
-    <button class="route" data-action="details">${icon(!selected.vr && selected.paired ? 'lock' : 'wifi')}${route()}${icon('info')}</button>
-    <button class="primary" data-action="start" ${unavailable() ? 'disabled' : ''}>${action()}${unavailable() ? '' : icon('arrow')}</button>
-  </div>`;
-}
 
 function row(pc) {
   const open = pc === selected;
-  const status = !pc.online ? 'Offline' : pc.remote ? 'Remote' : 'Nearby';
-  const label = pc.resume ? 'SteamVR running' : pc.paired ? 'Direct paired' : pc.trusted ? 'Known PC' : 'Not paired';
   return `<div class="item ${open ? 'open' : ''}">
     <button class="row" data-index="${devices.indexOf(pc)}" aria-expanded="${open}">
       <span class="tile">${icon(pc.laptop ? 'laptop' : 'pc')}</span>
-      <span class="name"><strong>${pc.name}</strong><small class="${pc.online ? 'online' : 'offline'}">${status} · ${label}</small></span>
+      <span class="name"><strong>${pc.name}</strong><small class="online">${connectionLocation(pc)}</small></span>
       <i>${icon('next')}</i>
-    </button>${open ? controls() : ''}</div>`;
+    </button>${open ? connectionControls(pc) : ''}</div>`;
 }
 
+const syncRefresh = computerRefresh(() => phase === 'home' && !$('#sheet').open, rescan => {
+  const laptop = devices[2];
+  if (!rescan || laptop.online) return;
+  laptop.online = true;
+  discoveryOrder.add(laptop);
+  $('#online-pcs').insertAdjacentHTML('beforeend',row(laptop));
+  $('#online-count').textContent = $('#online-pcs').childElementCount;
+});
+
 function draw() {
-  const known = devices.filter(pc => pc.trusted || pc.paired);
-  const nearby = devices.filter(pc => !known.includes(pc));
-  $('#list').innerHTML = `<div class="group">My PCs <span>${known.length}</span></div>${known.map(row).join('')}` +
-    (nearby.length ? `<div class="group">New on Wi-Fi <span>${nearby.length}</span></div>${nearby.map(row).join('')}` : '');
+  const online = availableComputers(devices.filter(pc => pc.online));
+  $('#list').innerHTML = `<div class="group"><span>Available PCs · <span id="online-count">${online.length}</span></span><span id="scan-status"></span></div>
+    <div id="online-pcs">${online.map(row).join('')}</div>`;
   $('#home').hidden = phase !== 'home';
   $('#flow').hidden = phase === 'home';
+  syncRefresh();
   const steps = {
     home: [null, '', '', 'Try Gaming PC to resume SteamVR, or Office laptop to preview first-time setup.'],
     network: ['Pair for Direct', 'Compare this code on both screens. Pairing saves the encrypted link, not keyboard or mouse access.', 'Codes match', 'Confirm the network pairing on this PC too.', 'A74B  3F21  86D0'],
@@ -102,6 +84,7 @@ function sheet(title, content) {
   const dialog = $('#sheet');
   dialog.innerHTML = `<h3 id="sheet-title">${title}</h3>${content}<button class="secondary" data-action="close">Close</button>`;
   dialog.showModal();
+  syncRefresh();
 }
 
 document.addEventListener('click', event => {
@@ -117,24 +100,16 @@ document.addEventListener('click', event => {
     draw();
     $(`[data-mode=${choice}]`).focus({preventScroll:true});
   } else if (command === 'details') {
-    sheet('Connection details', `<p>${route()}</p>
-      <p>${selected.vr ? 'SteamVR uses the existing ALVR connection. No Direct network pairing is required.' :
-        selected.paired ? 'Direct is paired. To connect remotely, make sure both devices are online and reachable through Tailscale or your configured provider.' :
-        'Before using Direct remotely, pair once on the same local network. Connect your Beam and PC to that network, tap Refresh, then select Direct and tap Pair for Direct. Confirm the code on both screens.'}</p>
+    const {route, explanation} = connectionOptions(selected);
+    sheet('Connection details', `<p>${route}</p>
+      <p>${explanation}</p>
       <p>${selected.trusted ? 'Headset trusted.' : 'Headset approval needed on the PC.'} Keyboard and mouse are off.</p>`);
   } else if (command === 'close') $('#sheet').close();
   else if (command === 'cancel') { phase = 'home'; draw(); }
   else if (command === 'start' || command === 'next') advance();
 });
 $('#reset').onclick = () => location.reload();
-$('#scan').onclick = () => {
-  $('#scan').classList.add('busy');
-  setTimeout(() => {
-    devices[2].online = true;
-    $('#scan').classList.remove('busy');
-    draw();
-  }, 800);
-};
+$('#sheet').addEventListener('close', syncRefresh);
 $('#manual').onclick = () => {
   sheet('Add a PC', `<form><label>Wi-Fi or VPN address<input required placeholder="192.168.1.32" inputmode="decimal"></label>
     <p>Manual IP uses the existing ALVR connection.</p><button class="primary">Preview PC</button></form>`);

@@ -13,6 +13,7 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <Compile Include="..\Beam\Assets\Session.cs" Link="Session.cs" />
     <Compile Include="..\Beam\Assets\DirectLink.cs" Link="DirectLink.cs" />
+    <Compile Include="..\Beam\Assets\DeviceBook.cs" Link="DeviceBook.cs" />
     <Compile Include="..\Beam\Assets\GlassesLevel.cs" Link="GlassesLevel.cs" />
     <Compile Include="..\Streamer\Host.cs" Link="Host.cs" />
     <Compile Include="..\Streamer\Tailnet.cs" Link="Tailnet.cs" />

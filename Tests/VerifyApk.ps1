@@ -46,6 +46,17 @@ try {
         if (!$zip.GetEntry('lib/arm64-v8a/libbeam_link.so').Length) { throw 'Missing Direct networking SDK' }
         if (!$zip.GetEntry('assets/DirectLink-NOTICES.txt').Length) { throw 'Missing Direct networking notices' }
     }
+    foreach ($asset in 'index.html','computers.css','manage.css','native.css','computers.js','views.js','native.js') {
+        $entry = $zip.GetEntry("assets/Panels/$asset")
+        if (!$entry.Length) { throw "Missing device panel asset: $asset" }
+        $stream = $entry.Open()
+        try {
+            $actual = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream))
+            if ($actual -ne (Get-FileHash "$root\Beam\Assets\StreamingAssets\Panels\$asset").Hash) {
+                throw "Stale device panel asset: $asset"
+            }
+        } finally { $stream.Dispose() }
+    }
     foreach ($path in 'assets/ALVR-LICENSE.txt','assets/bin/Data/UnitySubsystems/XREALXRPlugin/UnitySubsystemsManifest.json',
              'lib/arm64-v8a/libil2cpp.so','lib/arm64-v8a/libXREALXRPlugin.so','lib/arm64-v8a/libavtl.so','lib/arm64-v8a/libalvr_client_core.so') {
         if (!$zip.GetEntry($path).Length) { throw "Missing $path" }

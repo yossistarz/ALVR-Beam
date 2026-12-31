@@ -13,6 +13,25 @@ public class InputTests
     private static readonly Performance Timing = new(72, 76, 40);
 
     [Fact]
+    public void RevokeOneSavedInputWithoutAffectingAnother()
+    {
+        var path = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        var server = new InputServer(_ => false, () => throw new InvalidOperationException(), path, _ => {});
+        try
+        {
+            byte[] other = RandomNumberGenerator.GetBytes(32);
+            File.WriteAllBytes(path,[.. RandomNumberGenerator.GetBytes(32), .. other]);
+            var ids = server.SavedIds();
+            server.Forget(ids[0]);
+            Assert.Equal(other,File.ReadAllBytes(path));
+            Assert.Equal(ids[1],Assert.Single(server.SavedIds()));
+            server.Forget(ids[1]);
+            Assert.False(server.Paired);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void MeasureModeKeepsBatchesIntactAndScoresWithoutMovingAhead()
     {
         var events = new List<InputEvent>();

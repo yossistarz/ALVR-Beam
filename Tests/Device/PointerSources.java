@@ -259,6 +259,8 @@ public final class PointerSources {
             java.nio.file.Files.write(other.toPath(), new byte[64]);
             if (pairs.find(b) != null || !legacy.equals(pairs.find(a)))
                 throw new AssertionError("A filename cannot establish trust or displace another PC");
+            if (!pairs.forget(InputPairings.serverId(a)) || legacy.exists() || !other.exists())
+                throw new AssertionError("Removing a legacy PC must keep unrelated records");
         } finally {
             java.nio.file.Files.deleteIfExists(legacy.toPath());
             java.nio.file.Files.deleteIfExists(other.toPath());

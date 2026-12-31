@@ -13,6 +13,29 @@ namespace Avtl;
 
 public class SessionTests
 {
+    [Fact]
+    public void OfflineDeviceRecordsMaintainIndependentGrantsAndHistory()
+    {
+        var book=new DeviceBook();
+        var first=book.Remember("Office",direct:"one");
+        var other=book.Remember("Office",direct:"two");
+        book.Remember("Input",input:"pc");
+        Assert.Equal(3,book.devices.Count);
+        book.Rename(first,"Desk");
+        var united=book.Remember("Office",direct:"one",headset:"alvr",input:"pc",connected:true);
+        Assert.Equal("Desk",united.Title);
+        Assert.Equal(2,book.devices.Count);
+        Assert.Equal(new[]{true,true,true},united.Grants);
+        book.Revoke(united,2);
+        Assert.Equal(new[]{true,true,false},united.Grants);
+        Assert.Null(book.Match(input:"pc"));
+        book.Revoke(united,-1);
+        Assert.Equal(other,Assert.Single(book.devices));
+        Assert.Null(book.Find(first.id));
+        Assert.Contains(book.history,e=>e.id==first.id && e.what=="Forgotten");
+        Assert.Equal("two",other.direct);
+    }
+
     static byte[] VideoSession(int width = 2144, bool foveated = true, bool hdr = true,
         string state = "Disconnected", double? scale = null, int cachedWidth = 1920)
     {

@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>ALVR Beam · Start screen concept</title>
   <link rel="stylesheet" href="start.css">
+  <link rel="stylesheet" href="../Beam/Assets/StreamingAssets/Panels/computers.css">
+  <script src="../Beam/Assets/StreamingAssets/Panels/computers.js" defer></script>
+  <script src="refresh.js" defer></script>
   <script src="start.js" defer></script>
 </head>
 <body>
@@ -18,7 +21,10 @@
       <div id="home">
         <div class="title">
           <h1>Computers</h1>
-          <button id="scan" aria-label="Refresh computers"><i data-icon="refresh"></i></button>
+          <div class="tools">
+            <a href="manage.html#devices">Manage</a>
+            <button id="scan" aria-label="Refresh computers" title="Refresh computers"><i data-icon="refresh"></i></button>
+          </div>
         </div>
         <div id="list"></div>
         <button id="manual"><i data-icon="plus"></i> Enter IP address</button>

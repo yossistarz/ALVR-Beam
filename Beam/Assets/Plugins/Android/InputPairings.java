@@ -37,16 +37,40 @@ final class InputPairings {
 
     boolean canResume(String id) {
         for (File file : records()) {
-            if (id.isEmpty() || preference(file).equals(id)) return true;
-            if (file.getName().contains(".")) {
-                try { if (serverId(readPin(file)).equals(id)) return true; }
-                catch (IOException ignored) { /* An unreadable legacy record cannot authorize resume. */ }
-            }
+            try {
+                String actual = recordId(file);
+                if (actual != null && (id.isEmpty() || actual.equals(id))) return true;
+            } catch (IOException ignored) { }
         }
         return false;
     }
 
     static String preference(File record) { return record.getName().substring(PREFIX.length()); }
+
+    private static String recordId(File record) throws IOException {
+        if (record.length() != 64) return null;
+        String id = serverId(readPin(record));
+        return record.getName().contains(".") || preference(record).equals(id) ? id : null;
+    }
+
+    String[] savedIds() {
+        java.util.Set<String> ids = new java.util.LinkedHashSet<>();
+        for (File record : records()) {
+            try {
+                String id = recordId(record);
+                if (id != null) ids.add(id);
+            } catch (IOException ignored) { }
+        }
+        return ids.toArray(new String[0]);
+    }
+
+    boolean forget(String id) throws IOException {
+        for (File record : records()) {
+            if (id.equals(recordId(record)))
+                java.nio.file.Files.deleteIfExists(record.toPath());
+        }
+        return !canResume(id);
+    }
 
     // Legacy records use the old IP as their filename. Only the stored pin identifies the PC.
     File find(byte[] pin) throws IOException {

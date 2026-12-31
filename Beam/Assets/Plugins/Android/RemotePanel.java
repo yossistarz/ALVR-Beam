@@ -296,6 +296,12 @@ final class RemotePanel extends LinearLayout {
         if (pad != null) pad.cancel();
     }
 
+    // Register the same non-destructive exit used by the visible Back, Done or Cancel button.
+    private Runnable back(Runnable action) {
+        pc.back.set(action);
+        return action;
+    }
+
     void drawPage() {
         dismissKeyboard();
         cancelPad();
@@ -305,17 +311,17 @@ final class RemotePanel extends LinearLayout {
         microphoneButton = null;
         removeAllViews();
         switch (page) {
-            case "remote": remote(); break;
+            case "remote": pc.back.set(null); remote(); break;
             case "quick":
                 title("Quick settings");
                 trackingLabel = text(this,tracking,14,GRAY,-1,6);
                 quickList = scroll();
                 text(quickList,"Reading glasses controls…",15,GRAY,-1,20);
-                primary("Done",() -> {
+                primary("Done",back(() -> {
                     pc.action("quickClose");
                     quickList = null;
                     go("remote");
-                });
+                }));
                 pc.action("quickOpen");
                 break;
             case "settings": case "setup": settingsPage(); break;
@@ -327,7 +333,7 @@ final class RemotePanel extends LinearLayout {
                 title("End stream?");
                 text(this,"Return to the PC menu. Your PC input pairing and display preferences will be remembered.",15,GRAY,0,12);
                 primary("End stream",() -> pc.action("end"));
-                button(this,"Cancel",48,10,() -> go("remote"));
+                button(this,"Cancel",48,10,back(() -> go("remote")));
                 break;
             case "height": choices("Pointer height",HEIGHT,height); break;
             case "startup": choices("Start on",MODES,startup); break;
@@ -545,10 +551,10 @@ final class RemotePanel extends LinearLayout {
             }
             row(list,"Stabilization","Reprojection mode",WARP[warp],false,() -> go("warp"));
         }
-        primary(first ? "Open remote" : "Back to remote",() -> {
+        primary(first ? "Open remote" : "Back to remote",back(() -> {
             settings.edit().putBoolean("setup",true).apply();
             go("remote");
-        });
+        }));
     }
 
     private void aimPage() {
@@ -579,7 +585,7 @@ final class RemotePanel extends LinearLayout {
             pc.action("calibrate"+side);
             go("calibrating");
         });
-        button(this,"Back",48,10,() -> go("settings"));
+        button(this,"Back",48,10,back(() -> go("settings")));
     }
 
     private void calibrationPage() {
@@ -598,7 +604,7 @@ final class RemotePanel extends LinearLayout {
                 go("remote");
             });
         }
-        button(this,"Cancel",48,10,() -> { pc.action("cancelAim"); go("settings"); });
+        button(this,"Cancel",48,10,back(() -> { pc.action("cancelAim"); go("settings"); }));
     }
 
     private void zoomPage() {
@@ -627,7 +633,7 @@ final class RemotePanel extends LinearLayout {
         }
         if (zoom == 0 && pc.connected() && !pc.zoomSupported())
             text(list,"Update ALVR Beam Streamer for Native zoom or choose Fine Ctrl + wheel.",14,ORANGE,-1,12);
-        primary("Done",() -> go("settings"));
+        primary("Done",back(() -> go("settings")));
     }
 
     private void predictionPage() {
@@ -646,7 +652,7 @@ final class RemotePanel extends LinearLayout {
             });
             if (selected) option.setTextColor(ORANGE);
         }
-        button(this,"Back",48,10,() -> go("settings"));
+        button(this,"Back",48,10,back(() -> go("settings")));
     }
 
     private void choices(String title, String[] options, int selected) {
@@ -674,7 +680,7 @@ final class RemotePanel extends LinearLayout {
                 choice.setAlpha(.35f);
             }
         }
-        button(this,"Back",48,10,() -> go("settings"));
+        button(this,"Back",48,10,back(() -> go("settings")));
     }
 
     private void permission(String target) {
@@ -702,7 +708,7 @@ final class RemotePanel extends LinearLayout {
                 Toast.makeText(activity,"Open this permission manually in Android Settings.",Toast.LENGTH_LONG).show();
             }
         });
-        button(this,"Done",48,10,() -> go(returnPage));
+        button(this,"Done",48,10,back(() -> go(returnPage)));
     }
 
     private void pair(int next) {
@@ -723,7 +729,7 @@ final class RemotePanel extends LinearLayout {
         text(list,name,18,WHITE,-1,22);
         String code = pc.code();
         if (on) {
-            text(list,"Paired. Physical devices and phone controls work while this stream is in focus. Unpair all input in ALVR Beam Streamer removes all Beam input pairings on that PC.",15,GRAY,-1,16);
+            text(list,"Paired. Physical devices and phone controls work while this stream is in focus. To revoke input, select this Beam in the Streamer's Devices list.",15,GRAY,-1,16);
             primary("Pause PC input",() -> { pc.toggle(); go(returnPage); });
         } else if (pc.busy()) {
             if (code == null) text(list,"Connecting to ALVR Beam Streamer...",15,GRAY,-1,16);
@@ -742,11 +748,11 @@ final class RemotePanel extends LinearLayout {
             primary(pc.needsReset() ? "Pair this PC" : pc.paired() ? "Resume PC input" : "Pair again",
                 () -> { pc.toggle(); drawPage(); });
         }
-        button(this,on ? "Done" : "Cancel",48,10,() -> {
+        button(this,on ? "Done" : "Cancel",48,10,back(() -> {
             if (pc.busy()) pc.toggle();
             pending = -1;
             go(returnPage);
-        });
+        }));
     }
 
     private void select(int next) {

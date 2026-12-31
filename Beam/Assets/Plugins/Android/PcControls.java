@@ -53,6 +53,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     private static final String PRESENCE_PROTOCOL = "alvr-beam-input/4";
     private volatile int wearState;
     private final RemotePanel panel;
+    final PanelBack back;
     private volatile String status = "Pair PC input";
     private volatile Link link;
     private volatile boolean enabled = true;
@@ -72,6 +73,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
                        boolean hands, boolean supported, boolean muted, int height, int overlay, int warp, int targets) {
         super(activity);
         this.activity = activity;
+        back = new PanelBack(activity);
         this.host = host;
         this.serverId = serverId;
         devices = activity.getSystemService(InputManager.class);
@@ -302,6 +304,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     private void detach() {
         panel.dismissKeyboard();
         stopLink("PC input: Off");
+        back.set(null);
         if (getParent() instanceof ViewGroup) ((ViewGroup)getParent()).removeView(this);
     }
 
@@ -570,6 +573,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
+        if (back.key(e)) return true;
         if (!connected() || !keyboardEvent(e)) return super.dispatchKeyEvent(e);
         send(e.getKeyCode(), e.getAction() == KeyEvent.ACTION_DOWN ? 1 : 0);
         return true;

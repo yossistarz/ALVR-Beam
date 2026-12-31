@@ -79,7 +79,7 @@ keyboard/mouse authorization. Windows has **Choose on Beam**, **Direct** and
 Use the combined Windows build for switching in place. The current menu offers
 one configured Direct app, not a general app catalog.
 
-Install both packages from the [V0.15.2 release](https://github.com/yossistarz/ALVR-Beam/releases/tag/V0.15.2).
+Install both packages from the [V0.16.0 release](https://github.com/yossistarz/ALVR-Beam/releases/tag/V0.16.0).
 See [connection instructions](../README.md#connect) and
 [`PcMenuServer.cs`](../Streamer/PcMenuServer.cs),
 [`BeamClient.Menu.cs`](../Beam/Assets/BeamClient.Menu.cs) and

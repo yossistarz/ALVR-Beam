@@ -138,6 +138,9 @@ namespace Avtl
             hud.text = "ALVR  /  BEAM\n" + (mode == Tracking.None ? "Check tracking on Beam Pro" :
                 error != null ? "Check Beam Pro" : running ? status : "Choose a PC on Beam Pro");
             if (menuOpen) DrawMenuHud();
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+            RenderHome();
+#endif
         }
 
         sealed class ScanSocket : IDisposable
@@ -274,6 +277,10 @@ namespace Avtl
 
         void Connect(DiscoveredPc pc)
         {
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+            scanPending=false;
+            panelId=Guid.NewGuid().ToString("N");
+#endif
             scan?.Dispose();
             scan = null;
             selectedPc = pc;
@@ -654,6 +661,9 @@ namespace Avtl
             PollLink();
             phone.AnimateScan();
             PollMenu();
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+            PollHome();
+#endif
             if (probe != null) { PollVideo(); return; }
             if (alvr == null || !alvr.Running) return;
             if (live)
@@ -737,6 +747,11 @@ namespace Avtl
         void OnApplicationPause(bool paused)
         {
             prediction.Reset();
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+            suspended=paused && !GlassesOnly;
+            if (suspended) { scanPending=false; CloseHome(); }
+            if (!paused && phone!=null && !live && !menuOpen && probe==null && alvr?.Running!=true) Scan();
+#endif
             if (!paused) { configured = false; return; }
             alvr?.SetMicrophone(0);
             if (GlassesOnly) return;
@@ -754,6 +769,9 @@ namespace Avtl
 
         void OnDestroy()
         {
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+            CloseHome();
+#endif
 #if AVTL_MOTION
             EndCapture();
 #endif

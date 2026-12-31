@@ -68,6 +68,14 @@ namespace Avtl
 #endif
         BeamInput input;
         readonly Sprite rounded;
+        bool nativeHome;
+
+        public void UseNativeHome(bool visible)
+        {
+            nativeHome=visible;
+            panel.GetComponentInParent<Canvas>().enabled=!visible;
+            if (!visible && !live) Draw();
+        }
 
         public PhonePanel(Action scan, Action<DiscoveredPc> connect, Action end, Action recenter, Action audio,
             OverlayState visibility, Action<string> glasses = null)
@@ -563,6 +571,7 @@ namespace Avtl
 
         void Draw()
         {
+            if (nativeHome && !live) return;
             input?.Release();
             PositionHeader(false);
             brand.color = live ? Color.white : Accent;

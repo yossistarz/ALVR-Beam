@@ -1,0 +1,85 @@
+diff --git a/alvr/client_core/src/connection.rs b/alvr/client_core/src/connection.rs
+index bcee587..0bee67a 100644
+--- a/alvr/client_core/src/connection.rs
++++ b/alvr/client_core/src/connection.rs
+@@ -61,6 +61,9 @@ const CONNECTION_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+ const HANDSHAKE_ACTION_TIMEOUT: Duration = Duration::from_secs(2);
+ const STREAMING_RECV_TIMEOUT: Duration = Duration::from_millis(500);
+
++#[path = "video_recovery.rs"]
++mod video_recovery;
++
+ const MAX_UNREAD_PACKETS: usize = 10; // Applies per stream
+
+ pub type DecoderCallback = dyn FnMut(Duration, &[u8]) -> bool + Send;
+@@ -315,7 +318,9 @@ fn connection_pipeline(
+     let video_receive_thread = thread::spawn({
+         let ctx = Arc::clone(&ctx);
+         move || {
+-            let mut stream_corrupted = true;
++            let strict = server_ip == std::net::Ipv4Addr::new(127, 0, 0, 2)
++                || settings.connection.avoid_video_glitching;
++            let mut recovery = video_recovery::Recovery::default();
+             while is_streaming(&ctx) {
+                 let data = match video_receiver.recv(STREAMING_RECV_TIMEOUT) {
+                     Ok(data) => data,
+@@ -330,35 +335,33 @@ fn connection_pipeline(
+                     stats.report_video_packet_received(header.timestamp);
+                 }
+
+-                if header.is_idr {
+-                    stream_corrupted = false;
+-                } else if data.had_packet_loss() {
+-                    stream_corrupted = true;
+-                    if let Some(sender) = &mut *ctx.control_sender.lock() {
+-                        sender.send(&ClientControlPacket::RequestIdr).ok();
+-                    }
+-                    warn!("Network dropped video packet");
+-                }
+-
+-                if !stream_corrupted || !settings.connection.avoid_video_glitching {
+-                    let submitted = ctx
+-                        .decoder_callback
+-                        .lock()
+-                        .as_mut()
+-                        .is_some_and(|callback| callback(header.timestamp, nal));
+-
+-                    if !submitted {
+-                        stream_corrupted = true;
+-                        if let Some(sender) = &mut *ctx.control_sender.lock() {
+-                            sender.send(&ClientControlPacket::RequestIdr).ok();
++                let request = recovery.push(
++                    Instant::now(),
++                    strict,
++                    header.is_idr,
++                    data.had_packet_loss(),
++                    || {
++                        let submitted = ctx.decoder_callback
++                            .lock()
++                            .as_mut()
++                            .is_some_and(|callback| callback(header.timestamp, nal));
++                        if !submitted {
++                            warn!("Dropped video packet. Reason: Decoder saturation");
+                         }
+-                        warn!("Dropped video packet. Reason: Decoder saturation")
+-                    }
+-                } else {
++                        submitted
++                    },
++                );
++                if let Some(request) = request {
++                    let packet = match request {
++                        video_recovery::Request::Loss => {
++                            warn!("Network dropped video packet");
++                            ClientControlPacket::VideoErrorReport
++                        }
++                        video_recovery::Request::Keyframe => ClientControlPacket::RequestIdr,
++                    };
+                     if let Some(sender) = &mut *ctx.control_sender.lock() {
+-                        sender.send(&ClientControlPacket::RequestIdr).ok();
++                        sender.send(&packet).ok();
+                     }
+-                    warn!("Dropped video packet. Reason: Waiting for IDR frame")
+                 }
+             }
+         }

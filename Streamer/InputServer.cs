@@ -19,6 +19,8 @@ internal sealed class InputServer(
     private readonly object gate = new();
     internal PcMenuServer Menu { get; } = new();
     private CancellationTokenSource? active;
+    private string? activeId;
+    internal event Action<string,IPAddress>? Authorized;
     private TaskCompletionSource<bool>? decision;
     public event Action<string, bool>? Status;
     public event Action<string>? MouseStats;
@@ -53,14 +55,49 @@ internal sealed class InputServer(
         return found;
     }
 
+    private static string RecordId(byte[] digest) => Convert.ToHexStringLower(SHA256.HashData(digest));
+
+    private IEnumerable<byte[]> Records()
+    {
+        var bytes = ReadPairings();
+        for (int i = 0; i < bytes.Length; i += SHA256.HashSizeInBytes)
+            yield return bytes[i..(i+SHA256.HashSizeInBytes)];
+    }
+
+    internal string[] SavedIds()
+    {
+        lock (gate) return Records().Select(RecordId).ToArray();
+    }
+
+    internal void Forget(string id)
+    {
+        byte[]? removed;
+        lock (gate)
+        {
+            var records = Records().ToList();
+            removed = records.Find(d => RecordId(d) == id);
+            if (removed == null) return;
+            records.RemoveAll(d => RecordId(d) == id);
+            if (records.Count == 0) File.Delete(pairingFile);
+            else WritePairings(records.SelectMany(d => d).ToArray());
+            if (activeId == id) active?.Cancel();
+        }
+        Menu.Disconnect(removed);
+    }
+
     private void Remember(byte[] digest)
     {
         var entries = ReadPairings();
         if (Contains(entries, digest)) return;
+        WritePairings(entries.Concat(digest).ToArray());
+    }
+
+    private void WritePairings(byte[] entries)
+    {
         var pending = pairingFile + ".new";
         try
         {
-            File.WriteAllBytes(pending, entries.Concat(digest).ToArray());
+            File.WriteAllBytes(pending, entries);
             File.Move(pending, pairingFile, true);
         }
         finally { File.Delete(pending); }
@@ -202,9 +239,14 @@ internal sealed class InputServer(
                 if (hello[0] == 2) allowed = Contains(ReadPairings(), digest);
                 CryptographicOperations.ZeroMemory(hello);
             }
-            allowed &= streaming(address);
+            lock (gate)
+            {
+                allowed &= streaming(address) && Contains(ReadPairings(),digest);
+                if (allowed) activeId = RecordId(digest);
+            }
             await tls.WriteAsync(new byte[] { allowed ? (byte)1 : (byte)0 }, token);
             if (!allowed) return;
+            Authorized?.Invoke(RecordId(digest),address);
             Status?.Invoke($"PC input enabled · {address}", false);
             using var input = new PcInput(deliver, message => MouseStats?.Invoke(message));
             bool supportsPresence = tls.NegotiatedApplicationProtocol == PresenceProtocol;
@@ -239,7 +281,7 @@ internal sealed class InputServer(
         {
             Wearing?.Invoke(null);
             MouseStats?.Invoke("");
-            lock (gate) { active = null; decision = null; }
+            lock (gate) { active = null; activeId = null; decision = null; }
             if (!stop.IsCancellationRequested)
                 Status?.Invoke(Paired ? "PC input paired · idle" : "PC input off", false);
         }

@@ -138,6 +138,7 @@ public partial class StreamerWindow : Window
         {
             PollLink();
             PublishStatus();
+            UpdatePanel();
             if (!direct || !host.BeamLive || !app.Enabled || launching) return;
             long waiting = exchange.Fallback.Claim(Environment.TickCount64);
             if (waiting != 0) StartDirectApp(waiting);
@@ -147,6 +148,9 @@ public partial class StreamerWindow : Window
         host.VideoStatus += message => VideoInfo.Text = message;
         var windows = new WindowsInput(message => Dispatcher.InvokeAsync(() => Notice.Text = message));
         input = new InputServer(host.IsStreaming, PcIdentity.Load, PcIdentity.PairingFile, windows.Send);
+        LoadBook();
+        input.Authorized += (id,address) => Dispatcher.InvokeAsync(() => RememberInput(id,address));
+        input.Menu.DirectInputRecognized += id => Dispatcher.InvokeAsync(() => RememberInput(id,DirectLink.Proxy));
         input.Menu.DirectGate = enabled => Dispatcher.Invoke(() =>
             (!enabled || direct && !changing && directTask is { IsCompleted: false }) &&
             link?.Enable(enabled) == true);
@@ -172,6 +176,7 @@ public partial class StreamerWindow : Window
         host.Metrics += input.SetTiming;
         host.Metrics += m => Statistics.Text = $"{m.Fps} fps     /     {m.Latency:F1} ms total latency     /     {m.Mbps:F1} Mbps";
         Loaded += Start;
+        Loaded += OpenPanel;
         NetworkChange.NetworkAddressChanged += AddressChanged;
         Closing += async (_, args) =>
         {
@@ -184,6 +189,7 @@ public partial class StreamerWindow : Window
             await StopBackend();
             if (inputTask != null) await inputTask;
             link?.Dispose();
+            panelView?.Dispose();
             host.Dispose();
             exchange.Dispose();
             await Dispatcher.InvokeAsync(Close);
@@ -283,9 +289,17 @@ public partial class StreamerWindow : Window
                     LinkCode.Text = "";
                     linkRequest = 0;
                     break;
-                case "connected": host.LinkRoute = "QUIC / " + item.Route; break;
+                case "saved":
+                case "paired":
+                    book.Remember(item.Name,direct:item.ID,imported:item.Type=="saved");
+                    break;
+                case "connected":
+                    activePeer = item.ID;
+                    book.Remember(item.Name,direct:item.ID,connected:true);
+                    host.LinkRoute = "QUIC / " + item.Route;
+                    break;
                 case "unavailable": Notice.Text = "Direct adapter ports unavailable."; break;
-                case "closed": host.LinkRoute = null; break;
+                case "closed": activePeer = null; host.LinkRoute = null; break;
             }
         }
     }
@@ -374,6 +388,8 @@ public partial class StreamerWindow : Window
         old.Dispose();
         backendStop = null;
         watchTask = directTask = null;
+        panelClients = [];
+        requests.Clear();
         occupied = live = false;
         Devices.Children.Clear();
         Statistics.Text = "";
@@ -667,6 +683,8 @@ public partial class StreamerWindow : Window
             }
             if (token.IsCancellationRequested) return;
             Service.Text = "ALVR 20.14.1  /  Offline";
+            panelClients = [];
+            requests.Clear();
             host.ActiveMode = 0;
             live = occupied = false;
             StopSession();
@@ -679,6 +697,7 @@ public partial class StreamerWindow : Window
 
     private void Refresh(Client[] clients)
     {
+        UpdateDevices(clients);
         host.ActiveMode = backend;
         bool connected = host.BeamLive;
         live = clients.Any(c => c.Trusted && c.State == "Streaming");
@@ -739,31 +758,43 @@ public partial class StreamerWindow : Window
     {
         if (await Activate(PcMenuState.Steam, true)) StartupMode.SelectedIndex = PcMenuState.Steam;
     }
-    private void Dashboard(object sender, RoutedEventArgs e)
+    private bool openingDashboard;
+    private async void Dashboard(object sender, RoutedEventArgs e)
+    {
+        if (openingDashboard || changing) return;
+        openingDashboard = true;
+        bool forDirect = direct;
+        string file = direct ? Path.Combine(AppContext.BaseDirectory,"Beam Dashboard.exe") :
+            Path.Combine(AppContext.BaseDirectory,"ALVR","ALVR Dashboard.exe");
+        try
+        {
+            var result = await DashboardWindow.FocusExisting(file,stop.Token);
+            if (result == DashboardWindow.Result.NotRunning && forDirect == direct && !changing && LaunchDashboard(file))
+                result = await DashboardWindow.FocusExisting(file,stop.Token);
+            if (result == DashboardWindow.Result.Unavailable)
+                Notify("The dashboard is running but Windows could not bring it to the front.");
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        catch (Win32Exception ex) { Notify(ex.Message); }
+        finally { openingDashboard = false; }
+    }
+
+    private bool LaunchDashboard(string file)
     {
         if (direct)
         {
-            string dashboard = Path.Combine(AppContext.BaseDirectory,"Beam Dashboard.exe");
-            if (!File.Exists(dashboard)) Notice.Text = "Build the ALVR Direct Dashboard first.";
-            else if (Process.GetProcessesByName("Beam Dashboard").Length != 0)
-                Notice.Text = "The ALVR Direct Dashboard is already open.";
+            if (!File.Exists(file)) Notice.Text = "Build the ALVR Direct Dashboard first.";
             else
             {
-                var info = new ProcessStartInfo(dashboard) { UseShellExecute = false };
+                var info = new ProcessStartInfo(file) { UseShellExecute = false };
                 info.Environment["ALVR_BEAM_HOST_DETAILS"] = Details.Text;
                 foreach (var gpu in DirectGpu.Available())
                     info.ArgumentList.Add($"{gpu.Setting}:{gpu.Name} (GPU {gpu.Index})");
-                try { Process.Start(info)?.Dispose(); }
-                catch (Win32Exception ex) { Notice.Text = ex.Message; }
+                using var launched = Process.Start(info);
+                return launched != null;
             }
-            return;
+            return false;
         }
-        if (DashboardCount() != 0)
-        {
-            Notice.Text = "ALVR Dashboard is already running. Use the open window instead of launching another copy.";
-            return;
-        }
-        var file = Path.Combine(AppContext.BaseDirectory, "ALVR", "ALVR Dashboard.exe");
         var paths = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "openvr","openvrpaths.vrpath");
         try
@@ -783,7 +814,7 @@ public partial class StreamerWindow : Window
                         if (File.Exists(Path.Combine(dir,"bin","win64","driver_alvr_server.dll")))
                         {
                             Notice.Text = $"Another ALVR installation is registered. Open its Dashboard in {dir} to keep that profile.";
-                            return;
+                            return false;
                         }
                     }
                 }
@@ -792,10 +823,11 @@ public partial class StreamerWindow : Window
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException)
         {
             Notice.Text = "Cannot verify the registered ALVR installation: " + ex.Message;
-            return;
+            return false;
         }
-        if (File.Exists(file)) Launch(file);
-        else Notice.Text = "Place the extracted ALVR 20.14.1 Windows streamer in the ALVR folder beside this application.";
+        if (File.Exists(file)) return Launch(file);
+        Notice.Text = "Place the extracted ALVR 20.14.1 Windows streamer in the ALVR folder beside this application.";
+        return false;
     }
 
     private bool Launch(string target)

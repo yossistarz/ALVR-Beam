@@ -20,7 +20,8 @@ const (
 	announce = iota
 	status
 	media
-	maxPacket = 1100
+	maxPacket       = 1100
+	mediaReadBuffer = 2 << 20
 )
 
 type endpoints struct {
@@ -91,7 +92,7 @@ func (b *bridge) run(ctx context.Context, ready func()) error {
 		defer conn.Close()
 		b.udp[i] = conn
 		if i == media {
-			_ = conn.SetReadBuffer(2 << 20)
+			_ = conn.SetReadBuffer(mediaReadBuffer)
 		}
 	}
 	l, err := net.ListenTCP("tcp4", net.TCPAddrFromAddrPort(netip.AddrPortFrom(p.proxy, listen)))

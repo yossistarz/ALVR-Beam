@@ -68,7 +68,7 @@ func TestDeviceBridge(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s, err := punch.Connect(ctx, punch.NewSignaler(signal, server), punch.Config{Server: server, Route: punch.Direct})
+	s, err := punch.Connect(ctx, punch.NewSignaler(signal, server), punch.Config{Server: server, Route: punch.Direct, UDPReadBuffer: mediaReadBuffer})
 	signal.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -176,7 +176,7 @@ func TestDirectChannels(t *testing.T) {
 	ready := make(chan *bridge, 2)
 	done := make(chan error, 2)
 	start := func(c net.Conn, server bool, ports endpoints) {
-		s, err := punch.Connect(ctx, punch.NewSignaler(c, server), punch.Config{Server: server, Route: punch.Loopback})
+		s, err := punch.Connect(ctx, punch.NewSignaler(c, server), punch.Config{Server: server, Route: punch.Loopback, UDPReadBuffer: mediaReadBuffer})
 		if err != nil {
 			done <- err
 			return
