@@ -27,11 +27,11 @@ let selected = devices[0], phase = 'home';
 const mode = () => selected.vr ? 'SteamVR' : 'Direct';
 const needsPair = () => !selected.vr && !selected.paired;
 const unavailable = () => !selected.online || (needsPair() && selected.remote);
-const action = () => !selected.online ? 'PC offline' : unavailable() ? 'Pair on home Wi-Fi' :
+const action = () => !selected.online ? 'PC offline' : unavailable() ? 'Pairing required on local network' :
   needsPair() ? 'Pair for Direct' : selected.vr && selected.resume ? 'Resume SteamVR' :
   selected.vr ? 'Start SteamVR' : 'Start Direct Connection';
 const route = () => !selected.online ? 'Open ALVR Beam Streamer on this PC' :
-  unavailable() ? 'First pairing needs the same Wi-Fi' :
+  unavailable() ? 'How to pair for remote Direct' :
   needsPair() ? 'Wi-Fi · One-time network pairing' :
   selected.vr ? `${selected.remote ? 'Tailscale' : 'Wi-Fi'} · SteamVR via ALVR` : 'Wi-Fi · Encrypted Direct';
 
@@ -119,7 +119,8 @@ document.addEventListener('click', event => {
   } else if (command === 'details') {
     sheet('Connection details', `<p>${route()}</p>
       <p>${selected.vr ? 'SteamVR uses the existing ALVR connection. No Direct network pairing is required.' :
-        'Direct uses an encrypted connection. Pair once on the same Wi-Fi. Remote discovery can use Tailscale.'}</p>
+        selected.paired ? 'Direct is paired. To connect remotely, make sure both devices are online and reachable through Tailscale or your configured provider.' :
+        'Before using Direct remotely, pair once on the same local network. Connect your Beam and PC to that network, tap Refresh, then select Direct and tap Pair for Direct. Confirm the code on both screens.'}</p>
       <p>${selected.trusted ? 'Headset trusted.' : 'Headset approval needed on the PC.'} Keyboard and mouse are off.</p>`);
   } else if (command === 'close') $('#sheet').close();
   else if (command === 'cancel') { phase = 'home'; draw(); }

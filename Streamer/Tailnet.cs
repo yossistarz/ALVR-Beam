@@ -12,6 +12,7 @@ internal sealed class Tailnet
 {
     internal sealed record Snapshot(IPAddress Local, Dictionary<IPAddress, string> Android);
     private volatile Snapshot? current;
+    internal Snapshot? Current => current;
 
     public string? Route(IPAddress peer) => current?.Android.GetValueOrDefault(peer);
 

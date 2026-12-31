@@ -8,6 +8,8 @@ import "C"
 import (
 	"context"
 	"encoding/json"
+	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -33,6 +35,37 @@ type node struct {
 	mu      sync.Mutex
 	request uint64
 	answer  chan bool
+	tailnet atomic.Pointer[tailnetSnapshot]
+}
+
+type tailnetSnapshot struct {
+	local netip.Addr
+	peers []netip.Addr
+}
+
+func (n *node) updateTailnet(addresses string) {
+	var snapshot tailnetSnapshot
+	for i, raw := range strings.Fields(addresses) {
+		ip, err := netip.ParseAddr(raw)
+		if err != nil {
+			n.tailnet.Store(nil)
+			return
+		}
+		if i == 0 {
+			snapshot.local = ip
+		} else {
+			snapshot.peers = append(snapshot.peers, ip)
+		}
+	}
+	n.tailnet.Store(&snapshot)
+}
+
+func (n *node) tailnetStatus(context.Context) (netip.Addr, []netip.Addr, error) {
+	snapshot := n.tailnet.Load()
+	if snapshot == nil || !snapshot.local.IsValid() {
+		return netip.Addr{}, nil, punch.ErrUnavailable
+	}
+	return snapshot.local, snapshot.peers, nil
 }
 
 var nodes sync.Map
@@ -96,7 +129,10 @@ func (n *node) attach(ctx context.Context, peer punch.Peer, session *punch.Sessi
 
 //export beam_link_open
 func beam_link_open(raw *C.char, server C.int) C.uint64_t {
-	var settings punch.Settings
+	var settings struct {
+		punch.Settings
+		SharedTailnet bool
+	}
 	if raw == nil || json.Unmarshal([]byte(C.GoString(raw)), &settings) != nil {
 		return 0
 	}
@@ -105,6 +141,13 @@ func beam_link_open(raw *C.char, server C.int) C.uint64_t {
 		return 0
 	}
 	n := &node{server: server != 0, events: make(chan event, 128)}
+	if n.server && settings.SharedTailnet {
+		for _, provider := range opts.Providers {
+			if ts, ok := provider.(*punch.Tailscale); ok {
+				ts.Status = n.tailnetStatus
+			}
+		}
+	}
 	n.ctx, n.close = context.WithCancel(context.Background())
 	opts.Confirm = n.confirm
 	n.client, err = punch.NewClient(opts)
@@ -121,6 +164,13 @@ func beam_link_open(raw *C.char, server C.int) C.uint64_t {
 	return C.uint64_t(id)
 }
 
+//export beam_link_tailnet
+func beam_link_tailnet(id C.uint64_t, addresses *C.char) {
+	if n := lookup(id); n != nil && n.server && addresses != nil {
+		n.updateTailnet(C.GoString(addresses))
+	}
+}
+
 //export beam_link_close
 func beam_link_close(id C.uint64_t) {
 	if v, ok := nodes.LoadAndDelete(uint64(id)); ok {
@@ -132,7 +182,17 @@ func beam_link_close(id C.uint64_t) {
 func beam_link_enable(id C.uint64_t, enabled C.int) C.int {
 	if n := lookup(id); n != nil && n.server {
 		if b := n.active.Load(); b != nil {
-			b.enabled.Store(enabled != 0)
+			b.enable(enabled != 0)
+			return 1
+		}
+	}
+	return 0
+}
+
+//export beam_link_media_port
+func beam_link_media_port(id C.uint64_t, previous, next C.uint16_t) C.int {
+	if n := lookup(id); n != nil && n.server {
+		if b := n.active.Load(); b != nil && b.registerMedia(uint16(previous), uint16(next)) {
 			return 1
 		}
 	}

@@ -22,7 +22,9 @@ public sealed class Host : IDisposable
     private readonly Tailnet tailnet = new();
     internal readonly PacketSizing Packets = new();
     internal bool IsTailnetPeer(IPAddress address) => tailnet.Route(address) != null;
+    internal Tailnet.Snapshot? TailnetSnapshot => tailnet.Current;
     internal string? LinkRoute { get; set; }
+    internal Func<ushort,ushort,bool>? RegisterMedia { get; set; }
     public string? StreamRoute => streamingPeer is not { } peer ? null :
         peer.Equals(DirectLink.Proxy) ? LinkRoute ?? "Direct QUIC" :
         tailnet.Route(peer) is string path ? Discovery.RouteLabel(path) :

@@ -15,6 +15,25 @@ import (
 	punch "udpwholepunch.local/sdk"
 )
 
+func TestSharedTailnetRefresh(t *testing.T) {
+	var n node
+	for _, unavailable := range []string{"", "invalid"} {
+		n.updateTailnet("100.64.0.1 100.64.0.2 100.64.0.3")
+		local, peers, err := n.tailnetStatus(t.Context())
+		if err != nil || local.String() != "100.64.0.1" || len(peers) != 2 || peers[1].String() != "100.64.0.3" {
+			t.Fatal("missing shared tailnet addresses")
+		}
+		n.updateTailnet("100.64.0.1")
+		if _, peers, err = n.tailnetStatus(t.Context()); err != nil || len(peers) != 0 {
+			t.Fatal("offline peers retained")
+		}
+		n.updateTailnet(unavailable)
+		if _, _, err = n.tailnetStatus(t.Context()); err != punch.ErrUnavailable {
+			t.Fatal("stale interface retained")
+		}
+	}
+}
+
 // The operator connects these two loopback endpoints using paired ADB reverse.
 // Only setup uses the test signaler. No application identity or trust is used.
 func TestDeviceBridge(t *testing.T) {
@@ -66,7 +85,10 @@ func TestDeviceBridge(t *testing.T) {
 	defer u.Close()
 	u.SetDeadline(time.Now().Add(10 * time.Second))
 	br := &bridge{ports: ports, server: server, session: s}
-	br.enabled.Store(true)
+	br.enable(true)
+	if server && !br.registerMedia(0, ports.stream) {
+		t.Fatal("media registration failed")
+	}
 	ready := make(chan struct{})
 	done := make(chan error, 1)
 	go func() { done <- br.run(ctx, func() { close(ready) }) }()
@@ -250,7 +272,10 @@ func TestDirectChannels(t *testing.T) {
 	hello, welcome := udp(beam.local, beam.control), udp(pc.local, pc.control)
 	announcement := make([]byte, 56)
 	exchange(hello, welcome, addr(beam.proxy, beam.hello), announcement, false)
-	host.enabled.Store(true)
+	if host.registerMedia(0, pc.stream) {
+		t.Fatal("media registered before Direct approval")
+	}
+	host.enable(true)
 	tcp(pc, beam, beam.control)
 	if exchange(hello, welcome, addr(beam.proxy, beam.hello), announcement, true).Addr() != pc.proxy {
 		t.Fatal("wrong discovery address")
@@ -260,13 +285,30 @@ func TestDirectChannels(t *testing.T) {
 	if exchange(service, query, reply, []byte("AVTL/1 GAME"), true) != addr(beam.proxy, beam.companion) {
 		t.Fatal("wrong status port")
 	}
-	tx, rx := udp(pc.local, pc.stream), udp(beam.local, beam.stream)
+	old, rx := udp(pc.local, pc.stream), udp(beam.local, beam.stream)
+	if !host.registerMedia(0, pc.stream) {
+		t.Fatal("first stream registration failed")
+	}
+	exchange(rx, old, addr(beam.proxy, beam.send), []byte("first stream"), true)
+	tx := udp(pc.local, 0)
+	port := tx.LocalAddr().(*net.UDPAddr).AddrPort().Port()
+	if host.registerMedia(0, port) || !host.registerMedia(pc.stream, 0) {
+		t.Fatal("active stream replaced without disconnect")
+	}
+	exchange(rx, old, addr(beam.proxy, beam.send), []byte("disconnected"), false)
+	if !host.registerMedia(0, port) || host.registerMedia(pc.stream, 0) {
+		t.Fatal("stale disconnect affected new stream")
+	}
+	exchange(old, rx, addr(pc.proxy, pc.send), []byte("stale video"), false)
 	exchange(tx, rx, addr(pc.proxy, pc.send), make([]byte, maxPacket), false)
 	if exchange(tx, rx, addr(pc.proxy, pc.send), bytes.Repeat([]byte{88}, maxPacket-1), true) != addr(beam.proxy, beam.send) {
 		t.Fatal("wrong media port")
 	}
 	exchange(rx, tx, addr(beam.proxy, beam.send), []byte("tracking"), true)
-	host.enabled.Store(false)
+	host.enable(false)
+	if host.streamPort() != 0 {
+		t.Fatal("stale route after menu close")
+	}
 	exchange(rx, tx, addr(beam.proxy, beam.send), []byte("paused"), false)
 	cancel()
 	for range 2 {

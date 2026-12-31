@@ -38,6 +38,37 @@ type bridge struct {
 	session   *punch.Session
 	udp       [3]*net.UDPConn
 	requester atomic.Uint32
+	mediaPort atomic.Uint32
+}
+
+func (b *bridge) enable(enabled bool) {
+	b.enabled.Store(enabled)
+	if !enabled {
+		b.mediaPort.Store(0)
+	}
+}
+
+// Only the local server core can register its bound port. An old stream's
+// shutdown must not clear the registration of a newer stream.
+func (b *bridge) registerMedia(previous, next uint16) bool {
+	if !b.server || (previous == 0) == (next == 0) || !b.enabled.Load() {
+		return false
+	}
+	if !b.mediaPort.CompareAndSwap(uint32(previous), uint32(next)) {
+		return false
+	}
+	if !b.enabled.Load() {
+		b.mediaPort.CompareAndSwap(uint32(next), 0)
+		return false
+	}
+	return true
+}
+
+func (b *bridge) streamPort() uint16 {
+	if b.server {
+		return uint16(b.mediaPort.Load())
+	}
+	return b.ports.stream
 }
 
 func (b *bridge) run(ctx context.Context, ready func()) error {
@@ -113,7 +144,7 @@ func (b *bridge) send(ctx context.Context, i int) {
 				b.requester.Store(uint32(src.Port()))
 			}
 		case media:
-			if src.Port() != b.ports.stream {
+			if src.Addr() != b.ports.local || src.Port() != b.streamPort() {
 				continue
 			}
 		}
@@ -151,7 +182,10 @@ func (b *bridge) receive(ctx context.Context) {
 				continue
 			}
 		case media:
-			port = b.ports.stream
+			port = b.streamPort()
+			if port == 0 {
+				continue
+			}
 		default:
 			continue
 		}

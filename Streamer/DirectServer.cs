@@ -83,7 +83,17 @@ internal sealed class DirectServer(BeamExchange exchange, string? ffmpeg, string
     private delegate byte PacketSelector(uint address, int configured, byte udp, out int selected);
     [DllImport(Lib)] private static extern void beam_set_packet_selector(PacketSelector? selector);
     private static readonly PacketSelector SelectPacket = ChoosePacket;
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate byte LinkPort(ushort previous, ushort next);
+    [DllImport(Lib)] private static extern void beam_set_link_port(LinkPort? callback);
+    private static readonly LinkPort SetLinkPort = RegisterMedia;
     private static Host? companion;
+
+    private static byte RegisterMedia(ushort previous, ushort next)
+    {
+        try { return companion?.RegisterMedia?.Invoke(previous, next) == true ? (byte)1 : (byte)0; }
+        catch (Exception) { return 0; } // Never unwind through the native connection thread.
+    }
 
     private static byte ChoosePacket(uint address, int configured, byte udp, out int selected)
     {
@@ -146,6 +156,7 @@ internal sealed class DirectServer(BeamExchange exchange, string? ffmpeg, string
     public static void Shutdown()
     {
         beam_set_packet_selector(null);
+        beam_set_link_port(null);
         alvr_shutdown();
         companion = null;
     }
@@ -165,6 +176,7 @@ internal sealed class DirectServer(BeamExchange exchange, string? ffmpeg, string
         Button("left/input/system/click",412);
         companion = host;
         beam_set_packet_selector(SelectPacket);
+        beam_set_link_port(SetLinkPort);
         alvr_start_connection();
         byte[] record = new byte[128];
         CancellationTokenSource? stream = null;

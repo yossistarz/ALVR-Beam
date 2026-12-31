@@ -652,6 +652,7 @@ namespace Avtl
         {
             Discover();
             PollLink();
+            phone.AnimateScan();
             PollMenu();
             if (probe != null) { PollVideo(); return; }
             if (alvr == null || !alvr.Running) return;

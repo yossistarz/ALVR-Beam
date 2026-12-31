@@ -111,7 +111,8 @@ namespace Avtl
         {
             bool chosen = false;
             DiscoveredPc connected = null;
-            var panel = new PhonePanel(null,pc => connected = pc,null,null,null,new OverlayState());
+            bool refreshed = false;
+            var panel = new PhonePanel(() => refreshed = true,pc => connected = pc,null,null,null,new OverlayState());
             panel.UpdateConnection("Test",Tracking.Rotation,false,false,false,
                 new DiscoveredPc(System.Net.IPAddress.Parse("192.0.2.1"),"test"),null,null,
                 "No compatibility reply.",() => chosen = true);
@@ -131,10 +132,42 @@ namespace Avtl
                     ExecuteEvents.Execute(button, new PointerEventData(events.GetComponent<EventSystem>()),
                         ExecuteEvents.pointerClickHandler);
                 }
+                void TapIcon(string name)
+                {
+                    var icon = GameObject.Find(name + " icon").GetComponent<UnityEngine.UI.RawImage>();
+                    Require(icon.texture && !icon.raycastTarget &&
+                        icon.rectTransform.rect.width == icon.rectTransform.rect.height,
+                        name + " icon must stay square and let taps reach the button.");
+                    ExecuteEvents.ExecuteHierarchy(icon.gameObject, new PointerEventData(events.GetComponent<EventSystem>()),
+                        ExecuteEvents.pointerClickHandler);
+                }
                 string reply = Discovery.CatalogPrefix + Guid.NewGuid().ToString("N") + " " + new string('a',32) + " 0 Studio";
                 var studio = Discovery.ParseHost(System.Net.IPAddress.Parse("192.0.2.2"),System.Text.Encoding.ASCII.GetBytes(reply));
                 var secure = DiscoveredPc.NetworkPeer(new string('a',64),"Studio",true,false,"lan");
                 panel.UpdateConnection("Test",Tracking.Rotation,false,false,false,null,null,null,null);
+                panel.ShowHosts(new List<DiscoveredPc> { studio },false);
+                Tap("Direct");
+                var pairing = GameObject.Find("Pairing required on local network");
+                Require(pairing && !pairing.GetComponent<UnityEngine.UI.Button>(),
+                    "Missing local pairing guidance or enabled a connection without a Direct route.");
+                TapIcon("Refresh");
+                Require(refreshed,"Refresh icon did not rescan.");
+                TapIcon("Add");
+                Require(GameObject.Find("IPv4"),"Add icon did not open manual IP entry.");
+                Tap("Back");
+                TapIcon("Info");
+                var instructions = Array.Find(canvas.GetComponentsInChildren<UnityEngine.UI.Text>(),
+                    label => label.text.Contains("same local network") && label.text.Contains("Pair for Direct"));
+                Require(instructions && instructions.preferredHeight <= instructions.rectTransform.rect.height,
+                    "Direct first-time pairing instructions missing or clipped.");
+                Tap("Back");
+                panel.ShowHosts(new List<DiscoveredPc> { studio,
+                    DiscoveredPc.NetworkPeer(secure.LinkId,"Studio",true,true,"") },false);
+                Require(!GameObject.Find("Pairing required on local network") && GameObject.Find("Unavailable"),
+                    "A paired PC with a missing route must not prompt for pairing again.");
+                panel.ShowHosts(new List<DiscoveredPc> { studio,
+                    DiscoveredPc.NetworkPeer(secure.LinkId,"Studio",false,false,"lan") },false);
+                Require(GameObject.Find("Pair for Direct"),"Local pairing action missing.");
                 panel.ShowHosts(new List<DiscoveredPc> { studio, secure,
                     DiscoveredPc.NetworkPeer(new string('b',64),"Offline",true,true,"") }, false);
                 Require(GameObject.Find("Select Offline") && !GameObject.Find("Next PC"), "Computers list is missing");
@@ -146,7 +179,12 @@ namespace Avtl
                 Tap("Start Direct Connection");
                 Require(connected.LinkId == secure.LinkId && connected.RequestedMode == PcMenuState.Direct,
                     "Direct did not use the paired route");
-                Tap("Select Offline");
+                var offline = GameObject.Find("Select Offline").transform.Find("Chevron icon");
+                Require(offline && offline.localRotation == Quaternion.identity,"Collapsed PC needs a right chevron.");
+                ExecuteEvents.ExecuteHierarchy(offline.gameObject, new PointerEventData(events.GetComponent<EventSystem>()),
+                    ExecuteEvents.pointerClickHandler);
+                Require(GameObject.Find("Select Offline").transform.Find("Chevron icon").localRotation ==
+                    Quaternion.Euler(0,0,-90),"Expanded PC needs a down chevron.");
                 Require(GameObject.Find("PC offline") && !GameObject.Find("Start Direct Connection"),
                     "Offline computer offered a connection");
                 int choice = 0;

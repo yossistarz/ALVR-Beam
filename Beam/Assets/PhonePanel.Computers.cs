@@ -15,7 +15,66 @@ namespace Avtl
         float scrollOffset;
         static readonly Color Surface = new Color32(32,33,41,255);
         static readonly Color Selected = new Color32(58,60,73,255);
+        enum Symbol { Info, Chevron, Refresh, Add }
+        static readonly Dictionary<Symbol,Texture2D> icons = new Dictionary<Symbol,Texture2D>();
+        RectTransform refreshIcon;
         float HalfHeight => Mathf.Clamp(360f * Screen.height / Mathf.Max(1, Screen.width),680,900);
+
+        // Distances in the mock's 24-unit icon grid, with the origin at the centre.
+        static float IconDistance(Symbol symbol, Vector2 p)
+        {
+            float Stroke(float x1,float y1,float x2,float y2)
+            {
+                var start = new Vector2(x1,y1);
+                var line = new Vector2(x2,y2) - start;
+                float t = Mathf.Clamp01(Vector2.Dot(p - start,line) / line.sqrMagnitude);
+                return (p - start - t * line).magnitude - .9f;
+            }
+            switch (symbol)
+            {
+                case Symbol.Chevron:
+                    return Mathf.Min(Stroke(-3,6,3,0),Stroke(3,0,-3,-6));
+                case Symbol.Add:
+                    return Mathf.Min(Stroke(-7,0,7,0),Stroke(0,-7,0,7));
+                case Symbol.Refresh:
+                    float arc = p.x > 0 && p.y < .25f*p.x && p.y > -.75f*p.x
+                        ? (p - new Vector2(6.6f,-4.95f)).magnitude
+                        : Mathf.Abs(p.magnitude - 8.25f);
+                    return Mathf.Min(arc - .9f,Mathf.Min(Stroke(8,8,8,2),Stroke(8,2,2,2)));
+                default:
+                    float dot = (p - new Vector2(0,5)).magnitude - 1.15f;
+                    return Mathf.Min(Mathf.Abs(p.magnitude - 10) - .9f,Mathf.Min(dot,Stroke(0,1,0,-5)));
+            }
+        }
+
+        RawImage DrawIcon(Transform parent, Symbol symbol, float x, Color tint, float size = 38)
+        {
+            if (!icons.TryGetValue(symbol,out var texture) || !texture)
+            {
+                texture = new Texture2D(64,64,TextureFormat.RGBA32,false) { wrapMode = TextureWrapMode.Clamp };
+                const float scale = 64f / 24f;
+                for (int y = 0; y < 64; y++)
+                    for (int column = 0; column < 64; column++)
+                    {
+                        var p = new Vector2(column - 31.5f,y - 31.5f) / scale;
+                        float edge = IconDistance(symbol,p) * scale;
+                        texture.SetPixel(column,y,new Color(1,1,1,Mathf.Clamp01(.5f - edge)));
+                    }
+                texture.Apply(false,true);
+                icons[symbol] = texture;
+            }
+            var icon = Make<RawImage>(parent,symbol + " icon",x,0,size,size);
+            icon.texture = texture;
+            icon.color = tint;
+            icon.raycastTarget = false;
+            return icon;
+        }
+
+        public void AnimateScan()
+        {
+            if (searching && refreshIcon)
+                refreshIcon.localRotation = Quaternion.Euler(0,0,-450f * Time.unscaledTime);
+        }
 
         void PositionHeader(bool home)
         {
@@ -75,8 +134,8 @@ namespace Avtl
             PositionHeader(true);
             float half = HalfHeight;
             Line(panel,"Computers",-106,175-half,54,Ink,448,true);
-            var refresh = Tile(panel,"Refresh computers",228,175-half,202,82,Slate,() => { userSelection = false; scan(); });
-            Line(refresh.transform,searching ? "Scanning..." : "Refresh",0,0,27,Ink,180,true,TextAnchor.MiddleCenter);
+            var refresh = Tile(panel,"Refresh computers",287,175-half,86,86,Slate,() => { userSelection = false; scan(); });
+            refreshIcon = DrawIcon(refresh.transform,Symbol.Refresh,0,Ink,42).rectTransform;
             if (rows != null) scrollOffset = rows.anchoredPosition.y;
             float height = half*2 - 388;
             var viewport = Make<Image>(panel,"Computers list",0,46,660,height);
@@ -119,9 +178,10 @@ namespace Avtl
                 Label(panel,searching ? "Looking for computers on Wi-Fi and Tailscale..." :
                     "No computers found.\nOpen ALVR Beam Streamer on your PC, then refresh.",
                     0,-28,30,Muted,false,600,202);
-            var manualPc = Tile(panel,"Enter IP address",-93,half-93,474,92,Slate,() => { manual = true; Draw(); });
-            Line(manualPc.transform,"+   Enter IP address",0,0,28,Ink,450,true,TextAnchor.MiddleCenter);
-            var about = Tile(panel,"About",245,half-93,170,92,Slate,() => { privacy = true; Draw(); });
+            var manualPc = Tile(panel,"Enter IP address",0,half-93,360,92,Color.clear,() => { manual = true; Draw(); });
+            DrawIcon(manualPc.transform,Symbol.Add,-126,Ink,42);
+            Line(manualPc.transform,"Enter IP address",26,0,28,Ink,268,true,TextAnchor.MiddleCenter);
+            var about = Tile(panel,"About",258,half-93,144,92,Color.clear,() => { privacy = true; Draw(); });
             Line(about.transform,"About",0,0,27,Muted,150,true,TextAnchor.MiddleCenter);
         }
 
@@ -149,7 +209,7 @@ namespace Avtl
                 pc.Active == PcMenuState.Direct ? "Direct running" :
                 pc.Link?.LinkPaired == true ? "Direct paired" : pc.Saved ? "Known PC" : "Not paired";
             Line(parent,presence + "  /  " + state,45,22,24,Muted,448);
-            Line(parent,">",289,0,33,Muted,46,false,TextAnchor.MiddleCenter).transform.localRotation =
+            DrawIcon(parent,Symbol.Chevron,289,Muted,42).transform.localRotation =
                 Quaternion.Euler(0,0,open ? -90 : 0);
             if (!open) return;
             var modes = Tile(card.transform,"Stream mode",0,-48,612,100,Night);
@@ -166,18 +226,21 @@ namespace Avtl
             var target = pc.Target(chosenMode);
             bool checking = direct && searching && pc.Link == null && pc.Standard?.LinkTag != "-";
             bool pairing = target?.LinkId != null && !target.LinkPaired;
+            bool needsLocalPairing = direct && target == null && pc.SupportsLink && pc.Link?.LinkPaired != true;
             string network = pc.Remote ? "Remote" : "Wi-Fi";
             string description = !pc.Online ? "Open the Streamer on this PC" :
                 checking ? "Checking Direct availability..." :
-                target == null ? (direct ? "Direct unavailable / pair on Wi-Fi" : "SteamVR needs a LAN or VPN route") :
+                needsLocalPairing ? "How to pair for remote Direct" :
+                target == null ? (direct ? "Direct paired / no route found" : "SteamVR needs a LAN or VPN route") :
                 !direct ? (pc.Remote ? "Tailscale" : network) + "  /  SteamVR via ALVR" :
                 pairing ? "Wi-Fi  /  One-time network pairing" :
                 network + (target.LinkId != null ? "  /  Encrypted Direct" : "  /  Legacy Direct");
             var info = Tile(card.transform,"Connection details",0,50,612,94,Color.clear,() => { details = true; Draw(); });
             Line(info.transform,description,-32,0,24,Muted,530);
-            Line(info.transform,"(i)",275,0,27,Sky,58,true,TextAnchor.MiddleCenter);
+            DrawIcon(info.transform,Symbol.Info,275,Muted);
             bool enabled = target != null && !checking;
             string action = !pc.Online ? "PC offline" : checking ? "Checking..." :
+                needsLocalPairing ? "Pairing required on local network" :
                 target == null ? "Unavailable" : pairing ? "Pair for Direct" :
                 PcMenuState.ActionTitle(chosenMode,pc.Active == chosenMode);
             var start = Tile(card.transform,action,0,153,612,100,enabled ? Accent : Selected,
@@ -194,13 +257,14 @@ namespace Avtl
             Label(panel,pc.Name,0,-310,32,Sky,true);
             string message = chosenMode == PcMenuState.Steam ?
                 "SteamVR uses ALVR over Wi-Fi or Tailscale. Direct pairing is not required." :
-                pc.SupportsLink ? "Encrypted Direct pairs on your local network. Once paired, you can also connect remotely." :
+                pc.Link?.LinkPaired == true ? "Direct is paired. To connect remotely, make sure both devices are online and reachable through Tailscale or your configured provider." :
+                pc.SupportsLink ? "Before using Direct remotely, pair once on the same local network. Connect your Beam and PC to that network, tap Refresh, then select Direct and tap Pair for Direct. Confirm the code on both screens." :
                 "Legacy Direct uses ALVR without encrypted media. Only use it on a trusted network.";
             string route = pc.Standard is { Offline: false } host ? host.Address.ToString() : "";
             if (pc.Link?.LinkPaired == true) route += "   /   Direct paired";
             Label(panel,route,0,-226,25,Muted);
             Label(panel,message + "\n\nPC menu approval, headset trust and keyboard access are separate.",
-                0,-28,28,Muted,false,600,324);
+                0,-16,27,Muted,false,600,350);
             if (chosenMode == PcMenuState.Direct && pc.SupportsLink &&
                 pc.Target(PcMenuState.Direct,true) is DiscoveredPc legacy)
                 Button("Use legacy Direct (unencrypted)",222,() => { details = false; connect(legacy); });

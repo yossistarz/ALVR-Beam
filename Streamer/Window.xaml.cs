@@ -36,6 +36,8 @@ public partial class StreamerWindow : Window
     private readonly SteamScene scene = new();
     private readonly InputServer input;
     private DirectLink? link;
+    private Tailnet.Snapshot? sharedTailnet;
+    private bool shareTailnet;
     private ulong linkRequest;
     private static readonly JsonSerializerOptions LinkJson = new() { IncludeFields = true };
     private Task? inputTask;
@@ -242,7 +244,10 @@ public partial class StreamerWindow : Window
             if (settings == null) throw new JsonException();
             settings.Name = Environment.MachineName;
             settings.Directory = Path.Combine(folder, "DirectLink");
+            settings.SharedTailnet = host.ServerId != null && settings.Providers?.Any(p => p?.Trim() == "tailscale") == true;
+            shareTailnet = settings.SharedTailnet;
             link = new DirectLink(JsonSerializer.Serialize(settings, LinkJson), true);
+            host.RegisterMedia = link.RegisterMedia;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException
             or DllNotFoundException or EntryPointNotFoundException or InvalidOperationException)
@@ -253,6 +258,14 @@ public partial class StreamerWindow : Window
 
     private void PollLink()
     {
+        var snapshot = host.TailnetSnapshot;
+        if (link != null && shareTailnet && !ReferenceEquals(sharedTailnet, snapshot))
+        {
+            // Only pass the addresses used for discovery, never the full CLI output.
+            try { link.UpdateTailnet(snapshot == null ? "" : snapshot.Local + " " + string.Join(" ", snapshot.Android.Keys)); }
+            catch (EntryPointNotFoundException) { shareTailnet = false; } // Older adapters poll independently.
+            sharedTailnet = snapshot;
+        }
         while (link?.Poll() is string json)
         {
             var item = JsonSerializer.Deserialize<DirectLink.Message>(json, LinkJson)!;

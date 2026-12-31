@@ -79,7 +79,7 @@ keyboard/mouse authorization. Windows has **Choose on Beam**, **Direct** and
 Use the combined Windows build for switching in place. The current menu offers
 one configured Direct app, not a general app catalog.
 
-Install both packages from the [V0.15.1 release](https://github.com/yossistarz/ALVR-Beam/releases/tag/V0.15.1).
+Install both packages from the [V0.15.2 release](https://github.com/yossistarz/ALVR-Beam/releases/tag/V0.15.2).
 See [connection instructions](../README.md#connect) and
 [`PcMenuServer.cs`](../Streamer/PcMenuServer.cs),
 [`BeamClient.Menu.cs`](../Beam/Assets/BeamClient.Menu.cs) and
@@ -258,6 +258,14 @@ separate announcement, video preflight/status and ALVR stream packets
 No peer selects a destination port. The PC ignores media until its
 authenticated menu starts Direct. Backend shutdown and menu closure disable
 forwarding. The legacy path retains the original sockets and packet sizing.
+
+As of V0.15.2 the Beam still uses local UDP 29945, but the PC core binds a
+fresh loopback socket before each handshake. Only the in-process adapter
+receives its port, through a local callback after stream readiness. It
+accepts media only on the registered route, and releases that route on
+disconnect. A delayed teardown cannot unregister another port. Stream
+senders hold weak references so an old audio callback cannot retain the socket.
+Both discovery paths now share one background Tailscale status lookup.
 
 ## Implementation order and acceptance criteria
 

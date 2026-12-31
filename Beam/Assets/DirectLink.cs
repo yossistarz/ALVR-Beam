@@ -19,6 +19,9 @@ namespace Avtl
             public string Name = "", Directory = "", Interface = "", Coordinator = "";
             public string[] Providers = { "lan", "tailscale" };
             public string[] STUN = { "stun:stun.cloudflare.com:3478" };
+#if WINDOWS
+            public bool SharedTailnet;
+#endif
         }
 
         [Serializable]
@@ -33,6 +36,14 @@ namespace Avtl
         static extern ulong beam_link_open([MarshalAs(UnmanagedType.LPUTF8Str)] string settings, int server);
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         static extern void beam_link_close(ulong handle);
+#if WINDOWS
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        static extern void beam_link_tailnet(ulong handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string addresses);
+        internal void UpdateTailnet(string addresses) => beam_link_tailnet(handle, addresses);
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        static extern int beam_link_media_port(ulong handle, ushort previous, ushort next);
+        internal bool RegisterMedia(ushort previous, ushort next) => beam_link_media_port(handle, previous, next) == 1;
+#endif
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         static extern int beam_link_enable(ulong handle, int enabled);
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]

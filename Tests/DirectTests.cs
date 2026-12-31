@@ -169,6 +169,20 @@ public class DirectTests
         Assert.Contains("d3d11va=gpu:2",DirectEncoder.Options(amd.Codec,amd.Index).Device);
     }
 
+    private static void DeleteBatchDirectory(DirectoryInfo directory)
+    {
+        // cmd.exe can still own its working directory briefly after writing the completion marker.
+        var wait = Stopwatch.StartNew();
+        while (true)
+        {
+            try { directory.Delete(); return; }
+            catch (IOException e) when ((e.HResult & 0xffff) == 32 && wait.ElapsedMilliseconds < 2000)
+            {
+                Thread.Sleep(20);
+            }
+        }
+    }
+
     [Fact]
     public void ActiveBatchDoesNotKeepTheCompanionsHandlesOpen()
     {
@@ -198,7 +212,7 @@ public class DirectTests
             File.Delete(held);
             File.Delete(ready);
             File.Delete(done);
-            directory.Delete();
+            DeleteBatchDirectory(directory);
         }
     }
 
@@ -227,7 +241,7 @@ public class DirectTests
             File.Delete(marker);
             File.Delete(config);
             File.Delete(file);
-            directory.Delete();
+            DeleteBatchDirectory(directory);
         }
     }
 

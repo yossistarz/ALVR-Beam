@@ -1,8 +1,31 @@
 diff --git a/alvr/server_core/src/connection.rs b/alvr/server_core/src/connection.rs
-index 3964654..fd2ad77 100644
+index 3964654..991deaa 100644
 --- a/alvr/server_core/src/connection.rs
 +++ b/alvr/server_core/src/connection.rs
-@@ -633,6 +633,15 @@ fn connection_pipeline(
+@@ -43,6 +43,22 @@ use std::{
+ type PacketSelector = extern "C" fn(u32, i32, u8, &mut i32) -> u8;
+ static PACKET_SELECTOR: RwLock<Option<PacketSelector>> = RwLock::new(None);
+ 
++type LinkPort = extern "C" fn(u16, u16) -> u8;
++static LINK_PORT: RwLock<Option<LinkPort>> = RwLock::new(None);
++
++#[no_mangle]
++pub extern "C" fn beam_set_link_port(callback: Option<LinkPort>) {
++    *LINK_PORT.write() = callback;
++}
++
++struct LinkRegistration(LinkPort, u16);
++
++impl Drop for LinkRegistration {
++    fn drop(&mut self) {
++        (self.0)(self.1, 0);
++    }
++}
++
+ #[no_mangle]
+ pub extern "C" fn beam_set_packet_selector(selector: Option<PacketSelector>) {
+     *PACKET_SELECTOR.write() = selector;
+@@ -633,9 +649,29 @@ fn connection_pipeline(
          microphone.enabled = false;
      }
      let mut initial_settings = stream_session.to_settings();
@@ -17,8 +40,23 @@ index 3964654..fd2ad77 100644
 +    }
      // Bind before sending the negotiated settings. Older launchers could leave
      // the original UDP port open in a child process across a reconnect.
-     let reserved_udp = if !client_ip.is_loopback()
-@@ -861,14 +870,19 @@ fn connection_pipeline(
+-    let reserved_udp = if !client_ip.is_loopback()
++    // The Beam still uses its own fixed port. Only the in-process Windows
++    // adapter needs to know our actual socket; never advertise it on the wire.
++    let mut local_port = 0;
++    let reserved_udp = if link {
++        let connection = &initial_settings.connection;
++        let (builder, port) = StreamSocketBuilder::direct_loopback(
++            connection.server_send_buffer_bytes,
++            connection.server_recv_buffer_bytes,
++        ).to_con()?;
++        local_port = port;
++        Some(builder)
++    } else if !client_ip.is_loopback()
+         && matches!(initial_settings.connection.stream_protocol, SocketProtocol::Udp)
+     {
+         let connection = &mut initial_settings.connection;
+@@ -861,14 +897,19 @@ fn connection_pipeline(
          0
      };
  
@@ -45,19 +83,148 @@ index 3964654..fd2ad77 100644
      initial_settings.connection.packet_size = size;
      stream_session.session_settings.connection.packet_size = size;
  
-diff --git a/alvr/sockets/src/backend/udp.rs b/alvr/sockets/src/backend/udp.rs
-index af0a4a0..7663b8d 100644
---- a/alvr/sockets/src/backend/udp.rs
-+++ b/alvr/sockets/src/backend/udp.rs
-@@ -35,6 +35,11 @@ pub fn connect(
-     port: u16,
-     timeout: Duration,
- ) -> Result<(UdpSocket, Socket)> {
-+    let port = if peer_ip == std::net::Ipv4Addr::new(127, 0, 0, 2) && port == 29945 {
-+        29944
-+    } else {
-+        port
-+    };
-     socket.connect((peer_ip, port))?;
-     socket.set_read_timeout(Some(timeout))?;
+@@ -945,7 +986,7 @@ fn connection_pipeline(
+     let mut stream_socket = if let Some(builder) = reserved_udp {
+         builder.accept_from_server(
+             client_ip,
+-            initial_settings.connection.stream_port,
++            if link { 29944 } else { initial_settings.connection.stream_port },
+             initial_settings.connection.packet_size as _,
+             HANDSHAKE_ACTION_TIMEOUT,
+         )?
+@@ -962,6 +1003,17 @@ fn connection_pipeline(
+         )?
+     };
  
++    let registration = if link {
++        let Some(register) = *LINK_PORT.read() else {
++            con_bail!("Direct adapter unavailable");
++        };
++        if register(0, local_port) == 0 {
++            con_bail!("Direct session closed or already streaming");
++        }
++        Some(LinkRegistration(register, local_port))
++    } else {
++        None
++    };
+     let mut video_sender = stream_socket.request_stream(VIDEO);
+     let game_audio_sender: alvr_sockets::StreamSender<()> = stream_socket.request_stream(AUDIO);
+     let mut microphone_receiver: alvr_sockets::StreamReceiver<()> =
+@@ -1558,6 +1610,7 @@ fn connection_pipeline(
+     dbg_connection!("connection_pipeline: handshake finished; unlocking streams");
+     alvr_common::wait_rwlock(&disconnect_notif, &mut session_manager_lock);
+     dbg_connection!("connection_pipeline: Begin connection shutdown");
++    drop(registration);
+ 
+     // This requests shutdown from threads
+     crate::set_depth_request(false);
+diff --git a/alvr/sockets/src/stream_socket.rs b/alvr/sockets/src/stream_socket.rs
+index ce882fc..7243706 100644
+--- a/alvr/sockets/src/stream_socket.rs
++++ b/alvr/sockets/src/stream_socket.rs
+@@ -28,7 +28,7 @@ use std::{
+     marker::PhantomData,
+     mem,
+     net::{IpAddr, TcpListener, UdpSocket},
+-    sync::{mpsc, Arc},
++    sync::{mpsc, Arc, Weak},
+     time::Duration,
+ };
+ 
+@@ -86,7 +86,8 @@ impl<H> Buffer<H> {
+ 
+ #[derive(Clone)]
+ pub struct StreamSender<H> {
+-    inner: Arc<Mutex<Box<dyn SocketWriter>>>,
++    // A retained audio/haptics callback must not keep a disconnected socket bound.
++    inner: Weak<Mutex<Box<dyn SocketWriter>>>,
+     stream_id: u16,
+     max_packet_size: usize,
+     // if the packet index overflows the worst that happens is a false positive packet loss
+@@ -99,6 +100,10 @@ impl<H> StreamSender<H> {
+     /// Shard and send a buffer with zero copies and zero allocations.
+     /// The prefix of each shard is written over the previously sent shard to avoid reallocations.
+     pub fn send(&mut self, mut buffer: Buffer<H>) -> Result<()> {
++        let writer = self
++            .inner
++            .upgrade()
++            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotConnected))?;
+         let max_shard_data_size = self.max_packet_size - SHARD_PREFIX_SIZE;
+         let actual_buffer_size = buffer.hidden_offset + buffer.length;
+         let data_size = actual_buffer_size - SHARD_PREFIX_SIZE;
+@@ -125,7 +130,7 @@ impl<H> StreamSender<H> {
+             sub_buffer[10..14].copy_from_slice(&(shards_count as u32).to_be_bytes());
+             sub_buffer[14..18].copy_from_slice(&(idx as u32).to_be_bytes());
+ 
+-            self.inner.lock().send(&sub_buffer[..packet_length])?;
++            writer.lock().send(&sub_buffer[..packet_length])?;
+         }
+ 
+         self.next_packet_index += 1;
+@@ -261,12 +266,57 @@ impl<H: DeserializeOwned + Serialize> StreamReceiver<H> {
+     }
+ }
+ 
++#[test]
++fn direct_reconnect_releases_media_even_with_retained_sender() {
++    let local = std::net::Ipv4Addr::LOCALHOST;
++    let _occupied = match UdpSocket::bind((local, 29945)) {
++        Ok(socket) => Some(socket),
++        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => None,
++        Err(e) => panic!("{e}"),
++    };
++    let adapter = UdpSocket::bind((local, 0)).unwrap();
++    let timeout = Duration::from_secs(1);
++    adapter.set_read_timeout(Some(timeout)).unwrap();
++    for _ in 0..2 {
++        let (builder, port) = StreamSocketBuilder::direct_loopback(
++            SocketBufferSize::Default,
++            SocketBufferSize::Default,
++        )
++        .unwrap();
++        assert_ne!(port, 29945);
++        let stream = builder
++            .accept_from_server(local.into(), adapter.local_addr().unwrap().port(), 1095, timeout)
++            .unwrap_or_else(|_| panic!("cannot connect loopback media socket"));
++        let mut sender = stream.request_stream::<u32>(1);
++        sender.send_header(&42).unwrap();
++        let (_, source) = adapter.recv_from(&mut [0; 64]).unwrap();
++        assert_eq!(source.port(), port);
++        drop(stream);
++        assert!(sender.send_header(&43).is_err());
++        UdpSocket::bind((local, port)).unwrap();
++    }
++}
++
+ pub enum StreamSocketBuilder {
+     Tcp(TcpListener),
+     Udp(UdpSocket),
+ }
+ 
+ impl StreamSocketBuilder {
++    pub fn direct_loopback(
++        send_buffer_bytes: SocketBufferSize,
++        recv_buffer_bytes: SocketBufferSize,
++    ) -> Result<(Self, u16)> {
++        let socket = UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
++        let port = socket.local_addr()?.port();
++        crate::set_socket_buffers(
++            &socket2::SockRef::from(&socket),
++            send_buffer_bytes,
++            recv_buffer_bytes,
++        ).ok();
++        Ok((Self::Udp(socket), port))
++    }
++
+     pub fn listen_for_server(
+         timeout: Duration,
+         port: u16,
+@@ -410,7 +460,7 @@ pub struct StreamSocket {
+ impl StreamSocket {
+     pub fn request_stream<T>(&self, stream_id: u16) -> StreamSender<T> {
+         StreamSender {
+-            inner: Arc::clone(&self.send_socket),
++            inner: Arc::downgrade(&self.send_socket),
+             stream_id,
+             max_packet_size: self.max_packet_size,
+             next_packet_index: 0,

@@ -26,15 +26,17 @@ run.bat
 
 ## Direct mode (experimental, Windows x64)
 
-**Encrypted Direct (experimental):** Both V0.15.1 release packages
+**Encrypted Direct (experimental):** Both V0.15.2 release packages
 include the adapter. To build from source, use the separate
 `UdpWholePunchSdk` checkout beside this repository or set `BEAM_PUNCH_SDK`
 to its absolute path. Use its Go 1.27.5 and LLVM-MinGW toolchain. Rebuild
 Android without `-ReuseNative` and build the Windows companion with `-Direct`.
 Without the SDK checkout a clean build supports only the original network path.
 
-On the same Wi-Fi, open the matching Streamer and launch the Beam app through
-MyGlasses. On **Computers**, expand your PC, select **Direct** and tap
+First-time Direct pairing requires the Beam and PC to be on the same local
+network, even if Tailscale already shows the PC. Open the matching Streamer
+and launch the Beam app through MyGlasses. On **Computers**, tap the refresh
+arrow, expand your PC, select **Direct** and tap
 **Pair for Direct**. Compare and confirm the code on both
 screens. This saves network trust only. Confirm a separate menu code if
 requested, then approve the matching ALVR client on the PC.
@@ -58,7 +60,7 @@ Direct streams a compatible application's stereo frames without Steam, SteamVR o
 4. Connect from MyGlasses. A waiting card appears until a [compatible Unity producer](SDK/BeamSession.cs) submits frames. Use **Choose app** to select a local `.exe` or `.bat`, then **Start app** to launch it in its own folder. **Auto-start if no app is streaming** is opt-in and resets when selecting a new file. While a trusted Beam is connected, Direct allows 2.5 seconds on the waiting card for any producer to resume. It tries the selected app once per continuous gap, including if a producer stops midstream. Launch failure never blocks streaming. An already-running executable or active batch is skipped. A batch that starts another process and exits should handle its own duplicate prevention. The choice is stored locally in `%LOCALAPPDATA%\AVTL\direct-app.json`; the headset never supplies a launch path.
 5. End video on the Beam before choosing another mode. A local Windows switch asks before disconnecting a live stream. Separate `Build\Windows` and `Build\Direct` development outputs can still use the local switch to restart the other executable; use the combined build for switching from the Beam.
 
-Direct reserves the UDP stream port before advertising it to the Beam. If a previous session or another process still owns the configured port, Direct negotiates a free port for this connection only. It leaves the saved port, other processes, and firewall settings alone. A reconnecting Beam waits for its previous session to close; it cannot take over another headset's stream.
+Encrypted Direct reserves a fresh Windows loopback media port for each stream. The local adapter drops packets from older sessions, so a stale port no longer blocks reconnection. Legacy Direct reserves its configured UDP port before advertising it to the Beam, negotiating a free port if needed. Neither path changes firewall rules or the saved port. A reconnecting Beam cannot take over another headset's stream.
 
 **Direct settings:** Select **Open ALVR** in Direct mode. The Direct Dashboard uses ALVR 20.14.1's settings controls and statistics, not its SteamVR launcher or driver management. The Beam client manages its own hardware decoder. Reconnect to apply GPU, resolution, refresh or PC audio changes.
 
@@ -118,7 +120,7 @@ The capture reads Unity's stereo texture array before XREAL timewarp. The motion
 
 1. `run.bat` opens the Windows companion. **On startup > Choose on Beam** waits without launching a video backend. You can also start in Direct or SteamVR mode. Windows mode buttons update the saved preference. `--auto`, `--direct` and `--steamvr` override it for one launch. For SteamVR, set up the **ALVR Dashboard 20.14.1** driver on the PC first. Use only one Dashboard installation at a time.
 2. Install `Build\ALVR-Beam.apk` on the Beam Pro. With a previously authorized Android device, use `adb -s DEVICE install -r Build\ALVR-Beam.apk`. An update requires the same signing key.
-3. Launch **ALVR Beam** from **MyGlasses**. Select a computer under **My PCs** or **New on Wi-Fi**, then choose **Direct** or **SteamVR** and use the highlighted action. **Refresh** rescans. Use both V0.15.1 apps for grouped routes; older versions can appear separately. [Preview the start screen](mock/start.html) by opening it locally.
+3. Launch **ALVR Beam** from **MyGlasses**. Select a computer under **My PCs** or **New on Wi-Fi**, then choose **Direct** or **SteamVR** and use the highlighted action. The circular arrow rescans. Use both V0.15.2 apps for grouped routes; older versions can appear separately. [Preview the start screen](mock/start.html) by opening it locally.
 4. A saved input pairing authenticates the menu over TLS. Otherwise compare the menu code on both devices for this connection only. This does not pair input or authorize ALVR. The chosen mode starts after approval if available. Match the ALVR client ID on Windows before granting trust. A Direct producer can be configured with **Choose app** and optional auto-start on Windows; its executable is never selected by the Beam. With an older companion use **Use current PC mode** to keep its existing video workflow.
 5. **Remember choice** saves the mode for this certificate-derived server ID after the first decoded frame. **End stream** returns to the connected menu; turn remembering off there to choose again next time. **Disconnect PC** leaves the menu and resumes discovery.
 6. For PC input, compare the separate code and confirm on **both** devices while streaming. Use the phone keyboard or touchpad without accessories, or pair peripherals in Android Bluetooth settings. The gear opens permissions, pointer height, overlay and stabilization. [Try the offline UI mock](mock/remote.html) by opening it locally in a browser.
