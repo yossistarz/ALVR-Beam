@@ -110,7 +110,8 @@ namespace Avtl
         static void CheckManualConnection()
         {
             bool chosen = false;
-            var panel = new PhonePanel(null,null,null,null,null,new OverlayState());
+            DiscoveredPc connected = null;
+            var panel = new PhonePanel(null,pc => connected = pc,null,null,null,new OverlayState());
             panel.UpdateConnection("Test",Tracking.Rotation,false,false,false,
                 new DiscoveredPc(System.Net.IPAddress.Parse("192.0.2.1"),"test"),null,null,
                 "No compatibility reply.",() => chosen = true);
@@ -123,21 +124,45 @@ namespace Avtl
                 ExecuteEvents.Execute(fallback,new PointerEventData(events.GetComponent<EventSystem>()),
                     ExecuteEvents.pointerClickHandler);
                 Require(chosen,"Manual connection was not selectable");
+                void Tap(string title)
+                {
+                    var button = GameObject.Find(title);
+                    Require(button, "Missing button: " + title);
+                    ExecuteEvents.Execute(button, new PointerEventData(events.GetComponent<EventSystem>()),
+                        ExecuteEvents.pointerClickHandler);
+                }
+                string reply = Discovery.CatalogPrefix + Guid.NewGuid().ToString("N") + " " + new string('a',32) + " 0 Studio";
+                var studio = Discovery.ParseHost(System.Net.IPAddress.Parse("192.0.2.2"),System.Text.Encoding.ASCII.GetBytes(reply));
+                var secure = DiscoveredPc.NetworkPeer(new string('a',64),"Studio",true,false,"lan");
+                panel.UpdateConnection("Test",Tracking.Rotation,false,false,false,null,null,null,null);
+                panel.ShowHosts(new List<DiscoveredPc> { studio, secure,
+                    DiscoveredPc.NetworkPeer(new string('b',64),"Offline",true,true,"") }, false);
+                Require(GameObject.Find("Select Offline") && !GameObject.Find("Next PC"), "Computers list is missing");
+                Tap("SteamVR");
+                Tap("Start SteamVR");
+                Require(connected.Address.Equals(studio.Address) && connected.LinkId == null &&
+                    connected.RequestedMode == PcMenuState.Steam, "SteamVR selected the wrong route");
+                Tap("Direct");
+                Tap("Start Direct Connection");
+                Require(connected.LinkId == secure.LinkId && connected.RequestedMode == PcMenuState.Direct,
+                    "Direct did not use the paired route");
+                Tap("Select Offline");
+                Require(GameObject.Find("PC offline") && !GameObject.Find("Start Direct Connection"),
+                    "Offline computer offered a connection");
                 int choice = 0;
                 var state = new PcMenuState { pc = "Test", app = "Windows AR Space", direct = true, steam = true };
                 panel.ShowMenu(state.pc, null, state, "Choose what to stream", false, false, command => choice = command);
-                Require(!GameObject.Find("Connect anyway") && GameObject.Find("Windows AR Space") &&
-                    GameObject.Find("SteamVR") && choice == 0, "Connecting to a PC must not start video.");
-                ExecuteEvents.Execute(GameObject.Find("Windows AR Space"), new PointerEventData(events.GetComponent<EventSystem>()),
-                    ExecuteEvents.pointerClickHandler);
+                Require(!GameObject.Find("Windows AR Space") && GameObject.Find("Start SteamVR") &&
+                    choice == 0, "A producer name leaked into the PC menu or video started without selection.");
+                Tap("Start Direct Connection");
                 Require(choice == PcMenuState.Direct, "Direct selection was not delivered.");
                 state.active = PcMenuState.Direct;
                 panel.ShowMenu(state.pc, null, state, "", true, false, command => choice = command);
-                Require(GameObject.Find("Resume Windows AR Space") && GameObject.Find("Remember choice: On"),
+                Require(GameObject.Find("Resume Direct Connection") && GameObject.Find("Remember choice: On"),
                     "End stream must expose resume and the saved choice.");
                 state.busy = true;
                 panel.ShowMenu(state.pc, null, state, "Busy", true, false, command => choice = command);
-                Require(!GameObject.Find("Resume Windows AR Space") && !GameObject.Find("SteamVR") &&
+                Require(!GameObject.Find("Resume Direct Connection") && !GameObject.Find("Start SteamVR") &&
                     GameObject.Find("Disconnect PC"), "Busy PC must not expose mode changes.");
             }
             finally

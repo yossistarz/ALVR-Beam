@@ -258,6 +258,7 @@ public partial class StreamerWindow : Window
             var item = JsonSerializer.Deserialize<DirectLink.Message>(json, LinkJson)!;
             switch (item.Type)
             {
+                case "identity": host.LinkTag = item.ID[..32]; break;
                 case "confirm":
                     linkRequest = item.Request;
                     LinkCode.Text = item.Code;
@@ -320,10 +321,8 @@ public partial class StreamerWindow : Window
         bool canSteam = steamRunning || steam != null;
         bool hasCore = File.Exists(Path.Combine(AppContext.BaseDirectory,"beam_server_core.dll"));
         bool canDirect = hasCore && (direct || !DirectBlocked());
-        string title = app.Enabled && File.Exists(app.Executable) ? Path.GetFileNameWithoutExtension(app.Executable)! : "";
         return new PcMenuState {
             pc = Environment.MachineName,
-            app = title.Equals("Windows Glasses",StringComparison.OrdinalIgnoreCase) ? "Windows AR Space" : title,
             busy = changing || occupied || launching,
             active = direct && directTask is { IsCompleted: false } ? PcMenuState.Direct :
                 steamRunning ? PcMenuState.Steam : 0,
@@ -655,6 +654,7 @@ public partial class StreamerWindow : Window
             }
             if (token.IsCancellationRequested) return;
             Service.Text = "ALVR 20.14.1  /  Offline";
+            host.ActiveMode = 0;
             live = occupied = false;
             StopSession();
             Heading.Text = direct ? "Waiting for Direct" : "Waiting for SteamVR";
@@ -666,6 +666,7 @@ public partial class StreamerWindow : Window
 
     private void Refresh(Client[] clients)
     {
+        host.ActiveMode = backend;
         bool connected = host.BeamLive;
         live = clients.Any(c => c.Trusted && c.State == "Streaming");
         occupied = clients.Any(c => c.State != "Disconnected");

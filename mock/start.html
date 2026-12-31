@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ALVR Beam · Start screen concept</title>
+  <link rel="stylesheet" href="start.css">
+  <script src="start.js" defer></script>
+</head>
+<body>
+  <main>
+    <section class="phone" aria-label="Beam Pro">
+      <header>
+        <svg viewBox="0 0 26 24" aria-hidden="true"><path fill="currentColor" d="M0 21 10 3h5L5 21zm8 0 4.5-8H17l-2.3 4H18L14 10l2.6-4.6L25 21z"/></svg>
+        ALVR <strong>Beam</strong>
+        <span class="glasses"><i data-icon="glasses"></i> Air 2 Ultra <b>6DoF</b></span>
+      </header>
+      <div id="home">
+        <div class="title">
+          <h1>Computers</h1>
+          <button id="scan" aria-label="Refresh computers"><i data-icon="refresh"></i></button>
+        </div>
+        <div id="list"></div>
+        <button id="manual"><i data-icon="plus"></i> Enter IP address</button>
+      </div>
+      <div id="flow" hidden aria-live="polite"></div>
+      <footer>Interactive preview &middot; Simulated devices</footer>
+    </section>
+    <aside>
+      <div class="eyebrow">ALVR BEAM &nbsp; / &nbsp; START SCREEN</div>
+      <h2>One PC.<br>Two ways in.</h2>
+      <p>Choose the computer, then what to run. The network and pairing steps follow that choice.</p>
+      <div id="companion" aria-live="polite"></div>
+      <button id="reset"><i data-icon="refresh"></i> Reset demo</button>
+    </aside>
+  </main>
+  <dialog id="sheet" aria-labelledby="sheet-title"></dialog>
+</body>
+</html>

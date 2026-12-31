@@ -221,17 +221,18 @@ namespace Avtl
             scan = null;
             hosts.Clear();
             error = null;
+            LoadRecentPcs();
             ScanLink();
             try
             {
                 scan = new ScanSocket();
                 scanEnd = Time.unscaledTime + (scan.HasVpn ? 8 : 3);
                 nextScan = 0;
-                phone.ShowHosts(hosts, true);
+                ShowComputers(true);
             }
             catch (Exception e) when (e is SocketException || e is AndroidJavaException)
             {
-                phone.ShowHosts(hosts, linkScanning);
+                ShowComputers(linkScanning);
             }
         }
 
@@ -243,6 +244,7 @@ namespace Avtl
                 float now = Time.unscaledTime;
                 if (now >= nextScan)
                 {
+                    scan.Send(Discovery.CatalogQuery);
                     scan.Send(Discovery.IdentityQuery);
                     scan.Send(Discovery.Query);
                     nextScan = now + 1;
@@ -250,20 +252,23 @@ namespace Avtl
                 for (int n = 0; n < 8 && scan.Poll(out var pc); n++)
                 {
                     if (pc != null && Discovery.AddHost(hosts, pc))
-                        phone.ShowHosts(hosts, true);
+                    {
+                        CheckKnownPc(pc);
+                        ShowComputers(true);
+                    }
                 }
                 if (now >= scanEnd)
                 {
                     scan.Dispose();
                     scan = null;
-                    phone.ShowHosts(hosts, linkScanning);
+                    ShowComputers(linkScanning);
                 }
             }
             catch (Exception e) when (e is SocketException || e is AndroidJavaException)
             {
                 scan?.Dispose();
                 scan = null;
-                phone.ShowHosts(hosts, linkScanning);
+                ShowComputers(linkScanning);
             }
         }
 

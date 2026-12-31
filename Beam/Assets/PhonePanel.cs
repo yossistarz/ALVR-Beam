@@ -8,7 +8,7 @@ namespace Avtl
 {
     public enum WarpMode { Rotation, Focus, Off, Depth, XrealPlane }
 
-    public sealed class PhonePanel
+    public sealed partial class PhonePanel
     {
         public WarpMode Warp { get; private set; } = WarpMode.Rotation;
         public bool Paced { get; private set; }
@@ -50,11 +50,9 @@ namespace Avtl
         bool rememberMode, legacyMode, menuRetry;
         readonly Action<DiscoveredPc> connect;
         readonly OverlayState visibility;
-        readonly List<DiscoveredPc> hosts = new List<DiscoveredPc>();
         DiscoveredPc selected;
         bool searching, manual, running, live, muted, privacy, glassesOnly;
         string address, client, status, error, entered = "";
-        int index;
         Text tracking;
 #if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
         string lastTracking, lastDetail;
@@ -153,9 +151,9 @@ namespace Avtl
             return image;
         }
 
-        Image Card(string name, float x, float y, float width, float height)
+        Image Card(string name, float x, float y, float width, float height, Transform parent = null)
         {
-            var image = Make<Image>(panel,name,x,y,width,height);
+            var image = Make<Image>(parent ?? panel,name,x,y,width,height);
             image.sprite = rounded;
             image.type = Image.Type.Sliced;
             image.color = Slate;
@@ -481,10 +479,8 @@ namespace Avtl
         public void ShowHosts(List<DiscoveredPc> list, bool scanning)
         {
             searching = scanning;
-            hosts.Clear();
-            hosts.AddRange(list);
-            if (index >= hosts.Count) index = 0;
-            if (!manual && !running && !privacy) Draw();
+            computers = PcCard.Group(list);
+            if (!manual && !running && !privacy && menuAction == null && !details) Draw();
         }
 
         public void ShowMenu(string title, string code, PcMenuState options, string notice,
@@ -511,7 +507,8 @@ namespace Avtl
 
         void DrawMenu()
         {
-            Label(panel, "PC CONNECTION", 0, -440, 25, Sky, true);
+            Label(panel, menuCode == null ? "PC CONNECTION" : menuNotice == null ?
+                "ALLOW THIS SESSION" : "PAIR FOR DIRECT", 0, -440, 25, Sky, true);
             Label(panel, menuTitle, 0, -358, menuTitle.Length > 22 ? 32 : 44, Ink, true);
             if (menuCode != null)
             {
@@ -524,11 +521,11 @@ namespace Avtl
             {
                 Label(panel, menuNotice, 0, -235, 26, Muted, false, 606, 140);
                 if (menu.Allows(PcMenuState.Resume))
-                    Button("Resume " + menu.ActiveTitle, -93, () => menuAction(PcMenuState.Resume), true);
+                    Button(PcMenuState.ActionTitle(menu.active, true), -93, () => menuAction(PcMenuState.Resume), true);
                 if (menu.Allows(PcMenuState.Direct) && menu.active != PcMenuState.Direct)
-                    Button(menu.DirectTitle, 22, () => menuAction(PcMenuState.Direct), menu.active == 0);
+                    Button(PcMenuState.ActionTitle(PcMenuState.Direct, false), 22, () => menuAction(PcMenuState.Direct), menu.active == 0);
                 if (menu.Allows(PcMenuState.Steam) && menu.active != PcMenuState.Steam)
-                    Button("SteamVR", 137, () => menuAction(PcMenuState.Steam));
+                    Button("Start SteamVR", 137, () => menuAction(PcMenuState.Steam));
                 if (!menu.busy)
                     Button("Remember choice: " + (rememberMode ? "On" : "Off"), 265, () => menuAction(-2));
             }
@@ -567,6 +564,7 @@ namespace Avtl
         void Draw()
         {
             input?.Release();
+            PositionHeader(false);
             brand.color = live ? Color.white : Accent;
             tracking.color = Sky;
 #if UNITY_EDITOR || AVTL_REPLAY || !UNITY_ANDROID
@@ -603,7 +601,7 @@ namespace Avtl
                 else
                 {
                     Label(panel, status, 0, -370, status?.Length > 21 ? 42 : 52, Ink, true);
-                    Label(panel, address, 0, -260, 36, Muted);
+                    Label(panel, selected?.Name ?? address, 0, -260, 36, Muted);
                     if (client != null) Label(panel, client, 0, -90, 46, Accent, true);
                     Label(panel, client == null ? "Keep ALVR Beam Streamer open on the PC." :
                         "In ALVR Beam Streamer, match this ID and choose Trust & connect.", 0, 50, 29, Muted);
@@ -631,30 +629,7 @@ namespace Avtl
                 Button("Back", 190, () => { manual = false; Draw(); });
                 return;
             }
-            Label(panel, "Connect to your PC", 0, -402, 52, Ink, true);
-            if (hosts.Count == 0)
-            {
-                Label(panel, searching ? "Looking for PCs on Wi-Fi and Tailscale..." : "No PC found. Open ALVR Beam Streamer. For Tailscale, update both apps or enter the PC's VPN address.", 0, -150, 32, Muted, false, 580, 230);
-            }
-            else
-            {
-                var host = hosts[index];
-#if AVTL_REPLAY
-                Debug.Log($"[AVTL REPLAY] discovered {host.Address} {Screen.width} {Screen.height}");
-#endif
-                string route = host.LinkId != null ? "Encrypted Direct" : Discovery.RouteLabel(host.Route);
-                Label(panel, $"{route}  /  PC {index + 1} of {hosts.Count}", 0, -310, 28, Muted);
-                Card("PC",0,-173,612,164);
-                Label(panel, host.Name, 0, -205, 36, Ink, true);
-                string id = host.Id == null ? "" : "  /  ID " + host.Id.Substring(0, 8);
-                Label(panel, host.LinkId != null ? (host.LinkPaired ? "Paired" : "Pair on Wi-Fi") + "  /  " +
-                    host.LinkId.Substring(0, 8) : host.Address + id, 0, -137, 28, Muted);
-                if (hosts.Count > 1) Button("Next PC", -35, () => { index = (index + 1) % hosts.Count; Draw(); });
-                Button(host.LinkId != null && !host.LinkPaired ? "Pair for Direct" : "Connect", 82, () => connect(host), true);
-            }
-            Button("Enter IP manually", 210, () => { manual = true; Draw(); }, hosts.Count == 0);
-            Button("Scan again", 340, () => { scan(); }, false, -157, 298);
-            Button("About", 340, () => { privacy = true; Draw(); }, false, 157, 298);
+            DrawComputers();
         }
     }
 }

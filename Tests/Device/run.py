@@ -217,7 +217,7 @@ class Beam:
             # The XREAL startup panel can still own touch when the first pose arrives.
             time.sleep(2)
             if "[AVTL] Input:" not in self.log():
-                self.tap(540, 1323, 140)
+                self.tap(540, 1014, 140)  # expanded first PC: primary action
         self.wait_log("[AVTL] Input:", 8)
         self.wait_log(f"[AVTL REPLAY] controls False 1080 2400 {self.host}", 50)
         self.wait_log("[AVTL] First decoded frame")

@@ -24,8 +24,9 @@ namespace Avtl
             _ => false
         };
 
-        public string DirectTitle => string.IsNullOrEmpty(app) ? "Beam Direct" : app;
-        public string ActiveTitle => active == Steam ? "SteamVR" : DirectTitle;
+        public static string ActionTitle(int mode, bool resume) => mode == Steam ?
+            (resume ? "Resume SteamVR" : "Start SteamVR") :
+            (resume ? "Resume Direct Connection" : "Start Direct Connection");
     }
 
     public sealed class DiscoveredPc
@@ -35,6 +36,11 @@ namespace Avtl
         public readonly IPAddress Address;
         public string? LinkId { get; internal set; }
         public bool LinkPaired { get; internal set; }
+        public string? LinkTag { get; internal set; }
+        public int ActiveMode { get; internal set; }
+        public int RequestedMode { get; internal set; }
+        public bool Offline { get; internal set; }
+        public bool Known { get; internal set; }
         public string Route { get; internal set; } = "";
         internal readonly HashSet<IPAddress> Routes = new HashSet<IPAddress>();
 
@@ -45,6 +51,78 @@ namespace Avtl
             Name = name;
             Id = id;
         }
+
+        public static DiscoveredPc NetworkPeer(string id, string name, bool paired, bool offline, string route) =>
+            new DiscoveredPc(DirectLink.Proxy, name) {
+                LinkId = id, LinkPaired = paired, Offline = offline, Route = route
+            };
+    }
+
+    // A discovery tag groups routes for display only. Each connection still
+    // verifies the full identity of the selected protocol independently.
+    public sealed class PcCard
+    {
+        public readonly DiscoveredPc? Standard;
+        public readonly DiscoveredPc? Link;
+        public string Name => (Link?.LinkPaired == true ? Link.Name : Standard?.Name) ?? Link!.Name;
+        public string Key => Standard?.Id ?? Link?.LinkId ?? Standard!.Address.ToString();
+        public bool Saved => Link?.LinkPaired == true || Standard?.Known == true;
+        public bool Online => Standard is { Offline: false } || Link is { Offline: false };
+        public bool Remote => Standard is { Offline: false } pc ? Discovery.IsTailAddress(pc.Address) :
+            Link?.Route is "tailscale" or "remote";
+        public bool SupportsLink => Link != null || Standard?.LinkTag is not (null or "-");
+        public int Active => Standard?.ActiveMode ?? 0;
+        public int DefaultMode => Active == PcMenuState.Steam || Remote && Link?.LinkPaired != true
+            ? PcMenuState.Steam : PcMenuState.Direct;
+
+        PcCard(DiscoveredPc? standard, DiscoveredPc? link)
+        {
+            Standard = standard;
+            Link = link;
+        }
+
+        public static List<PcCard> Group(List<DiscoveredPc> hosts)
+        {
+            var rows = new List<PcCard>();
+            var used = new HashSet<DiscoveredPc>();
+            foreach (var host in hosts)
+            {
+                if (host.LinkId != null) continue;
+                DiscoveredPc? link = null;
+                if (host.LinkTag is { Length: 32 } tag &&
+                    !hosts.Exists(h => h != host && h.LinkTag == tag && h.Id != host.Id))
+                {
+                    link = hosts.Find(h => h.LinkId?.StartsWith(tag, StringComparison.Ordinal) == true);
+                    if (link != null) used.Add(link);
+                }
+                rows.Add(new PcCard(host, link));
+            }
+            foreach (var link in hosts)
+                if (link.LinkId != null && !used.Contains(link)) rows.Add(new PcCard(null, link));
+            rows.Sort((a, b) =>
+            {
+                int saved = b.Saved.CompareTo(a.Saved);
+                if (saved != 0) return saved;
+                int online = b.Online.CompareTo(a.Online);
+                return online != 0 ? online : string.CompareOrdinal(a.Name, b.Name);
+            });
+            return rows;
+        }
+
+        public DiscoveredPc? Target(int mode, bool legacy = false)
+        {
+            if (mode != PcMenuState.Direct && mode != PcMenuState.Steam) return null;
+            var route = mode == PcMenuState.Direct && SupportsLink && !legacy ? Link : Standard;
+            if (route == null || route.Offline) return null;
+            return new DiscoveredPc(route.Address, Name, Standard?.Id)
+            {
+                LinkId = route.LinkId,
+                LinkPaired = route.LinkPaired,
+                Route = route.Route,
+                RequestedMode = mode,
+                LinkTag = Standard?.LinkTag
+            };
+        }
     }
 
     public static class Discovery
@@ -54,6 +132,9 @@ namespace Avtl
         public const string Prefix = "AVTL/1 PC ";
         public const string IdentityQuery = "AVTL/2 DISCOVER";
         public const string IdentityPrefix = "AVTL/2 PC ";
+        public const string CatalogQuery = "AVTL/3 DISCOVER";
+        public const string CatalogPrefix = "AVTL/3 PC ";
+        public const int CatalogLimit = 144;
         public const string Announcement = "AVTL/2 HERE ";
         public const string DirectRoute = "DIRECT", RelayRoute = "RELAY", UnknownRoute = "VPN";
         public static string RouteLabel(string route) => route switch
@@ -114,9 +195,23 @@ namespace Avtl
 
         public static DiscoveredPc? ParseHost(IPAddress address, byte[] reply)
         {
-            if (reply.Length > 112) return null;
+            if (reply.Length > CatalogLimit) return null;
             string text = Encoding.UTF8.GetString(reply);
             string? id = null;
+            if (text.StartsWith(CatalogPrefix, StringComparison.Ordinal))
+            {
+                var fields = text.Substring(CatalogPrefix.Length).Split(' ');
+                if (fields.Length != 4 || !Guid.TryParseExact(fields[0], "N", out var server) || server == Guid.Empty ||
+                    fields[0].Length != 32 || fields[2].Length != 1 || fields[2][0] < '0' || fields[2][0] > '2' ||
+                    (fields[1] != "-" && (fields[1].Length != 32 || !Guid.TryParseExact(fields[1], "N", out _))))
+                    return null;
+                var label = ParseReply(Encoding.UTF8.GetBytes(Prefix + fields[3]));
+                return label == null ? null : new DiscoveredPc(address, label, server.ToString("N"))
+                {
+                    LinkTag = fields[1].ToLowerInvariant(),
+                    ActiveMode = fields[2][0] - '0'
+                };
+            }
             if (text.StartsWith(IdentityPrefix, StringComparison.Ordinal))
             {
                 var parts = text.Substring(IdentityPrefix.Length).Split(' ');
@@ -136,8 +231,14 @@ namespace Avtl
             if (index >= 0 && (pc.Id == null || hosts[index].Id != null))
             {
                 var previous = hosts[index];
-                if (pc.Id == null || previous.Id != pc.Id || !pc.Address.Equals(previous.Address) ||
-                    pc.Route == previous.Route) return false;
+                if (pc.Id == null || previous.Id != pc.Id || !pc.Address.Equals(previous.Address)) return false;
+                if (pc.LinkTag != null && (pc.LinkTag != previous.LinkTag || pc.ActiveMode != previous.ActiveMode))
+                {
+                    previous.LinkTag = pc.LinkTag;
+                    previous.ActiveMode = pc.ActiveMode;
+                    return true;
+                }
+                if (pc.Route == previous.Route) return false;
                 previous.Route = pc.Route;
                 return true;
             }
@@ -147,6 +248,7 @@ namespace Avtl
                 if (known.Routes.Count < 16) known.Routes.Add(pc.Address);
                 if (known.Route != "" && pc.Route == "")
                 {
+                    if (pc.LinkTag == null) { pc.LinkTag = known.LinkTag; pc.ActiveMode = known.ActiveMode; }
                     pc.Routes.UnionWith(known.Routes);
                     hosts[hosts.IndexOf(known)] = pc;
                     if (index >= 0) hosts.RemoveAt(index);
@@ -184,6 +286,8 @@ namespace Avtl
 
         void Send(IPAddress address)
         {
+            byte[] catalog = Encoding.ASCII.GetBytes(Discovery.CatalogQuery);
+            socket.Send(catalog, catalog.Length, new IPEndPoint(address, Discovery.Port));
             byte[] query = Encoding.ASCII.GetBytes(Discovery.IdentityQuery);
             socket.Send(query, query.Length, new IPEndPoint(address, Discovery.Port));
         }
@@ -191,7 +295,7 @@ namespace Avtl
         internal static DiscoveredPc? Receive(Dictionary<IPAddress, string> pending, IPEndPoint sender,
             byte[] data, Action<IPAddress> query)
         {
-            if (!Discovery.IsTailAddress(sender.Address) || data.Length > 112) return null;
+            if (!Discovery.IsTailAddress(sender.Address) || data.Length > Discovery.CatalogLimit) return null;
             string packet = Encoding.ASCII.GetString(data);
             if (packet.StartsWith(Discovery.Announcement, StringComparison.Ordinal))
             {

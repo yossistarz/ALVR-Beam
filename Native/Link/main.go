@@ -115,6 +115,7 @@ func beam_link_open(raw *C.char, server C.int) C.uint64_t {
 	id := serial.Add(1)
 	nodes.Store(id, n)
 	if n.server {
+		n.emit(event{Type: "identity", ID: n.client.Self().ID})
 		go n.client.Serve(n.ctx, n.attach)
 	}
 	return C.uint64_t(id)
@@ -177,9 +178,12 @@ func beam_link_start(id C.uint64_t, target *C.char, pair C.int) C.int {
 	go func() {
 		defer n.busy.Store(false)
 		if peer == "" {
+			for _, p := range n.client.Paired() {
+				n.emit(event{Type: "saved", ID: p.ID, Name: p.Name, Paired: true})
+			}
 			report, _ := n.client.Discover(n.ctx)
 			for _, d := range report.Devices {
-				n.emit(event{Type: "device", ID: d.ID, Name: d.Name, Paired: d.Paired})
+				n.emit(event{Type: "device", ID: d.ID, Name: d.Name, Paired: d.Paired, Route: d.Providers[0]})
 			}
 			n.emit(event{Type: "done"})
 			return

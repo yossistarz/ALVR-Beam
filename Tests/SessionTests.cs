@@ -458,6 +458,38 @@ public class SessionTests
     }
 
     [Fact]
+    public void ComputerCardsGroupByIdentityAndSelectIndependentRoutes()
+    {
+        var id = Host.Identity([1,2,3]);
+        var tag = new string('a',32);
+        var lan = IPAddress.Parse("192.0.2.21");
+        var network = new List<DiscoveredPc>();
+        byte[] Reply(string text) => Encoding.ASCII.GetBytes(Discovery.CatalogPrefix + text);
+        var classic = Encoding.ASCII.GetBytes(Discovery.IdentityPrefix + id + " Studio");
+        Assert.True(Discovery.AddHost(network, Discovery.ParseHost(lan, classic)!));
+        Assert.True(Discovery.AddHost(network, Discovery.ParseHost(lan, Reply($"{id} {tag} 2 Studio"))!));
+        Assert.False(Discovery.AddHost(network, Discovery.ParseHost(lan, classic)!));
+        var peer = new DiscoveredPc(DirectLink.Proxy, "Studio") { LinkId = new string('a',64), LinkPaired = true };
+        network.Add(peer);
+        var card = Assert.Single(PcCard.Group(network));
+        Assert.True(card.Saved);
+        Assert.Equal(PcMenuState.Steam,card.DefaultMode);
+        Assert.Equal(lan,card.Target(PcMenuState.Steam)!.Address);
+        Assert.Null(card.Target(PcMenuState.Steam)!.LinkId);
+        var encrypted = card.Target(PcMenuState.Direct)!;
+        Assert.Equal(DirectLink.Proxy,encrypted.Address);
+        Assert.Equal(id,encrypted.Id);
+        Assert.Equal(peer.LinkId,encrypted.LinkId);
+        peer.Offline = true;
+        Assert.Null(card.Target(PcMenuState.Direct));
+        Assert.Equal(lan,card.Target(PcMenuState.Direct,true)!.Address);
+        network.Add(new DiscoveredPc(IPAddress.Parse("192.0.2.22"), "Studio",Host.Identity([4,5])));
+        Assert.Equal(2,PcCard.Group(network).Count);
+        Assert.Null(Discovery.ParseHost(lan,Reply($"{id} invalid 1 Studio")));
+        Assert.Null(Discovery.ParseHost(lan,Reply($"{id} {tag} 7 Studio")));
+    }
+
+    [Fact]
     public async Task DiscoveryRespondsOnlyToTheExpectedProtocol()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -476,6 +508,13 @@ public class SessionTests
         var pc = Discovery.ParseHost(endpoint.Address, (await socket.ReceiveAsync(timeout.Token)).Buffer);
         Assert.Equal(host.ServerId, pc?.Id);
         Assert.Equal(Environment.MachineName, pc?.Name);
+        host.LinkTag = new string('b',32);
+        host.ActiveMode = PcMenuState.Direct;
+        await socket.SendAsync(Encoding.ASCII.GetBytes(Discovery.CatalogQuery), endpoint);
+        var catalog = Discovery.ParseHost(endpoint.Address, (await socket.ReceiveAsync(timeout.Token)).Buffer)!;
+        Assert.Equal(host.ServerId,catalog.Id);
+        Assert.Equal(host.LinkTag,catalog.LinkTag);
+        Assert.Equal(PcMenuState.Direct,catalog.ActiveMode);
         var probe = new VideoProbe();
         await socket.SendAsync(Encoding.ASCII.GetBytes(probe.Query), endpoint);
         probe.Receive(Encoding.ASCII.GetString((await socket.ReceiveAsync(timeout.Token)).Buffer));

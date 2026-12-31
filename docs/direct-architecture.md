@@ -59,7 +59,7 @@ ending a stream, and disconnecting from the PC are separate actions.
    not per IP address. Show availability and route separately.
 2. Authenticate the PC session. Only then request capabilities, allowed
    applications and resumable sessions. This is not permission to inject input.
-3. Offer **Windows AR Space** or the configured Direct producer, **SteamVR**
+3. Offer **Start Direct Connection**, **Start SteamVR**
    and **Resume** when available. Show why a choice is unavailable. Support
    the phone and, on supported glasses, +/- to select and Multi to confirm.
 4. Start the selected backend, check video compatibility and honor ALVR's
@@ -79,7 +79,7 @@ keyboard/mouse authorization. Windows has **Choose on Beam**, **Direct** and
 Use the combined Windows build for switching in place. The current menu offers
 one configured Direct app, not a general app catalog.
 
-Install both packages from the [V0.15.0 release](https://github.com/yossistarz/ALVR-Beam/releases/tag/V0.15.0).
+Install both packages from the [V0.15.1 release](https://github.com/yossistarz/ALVR-Beam/releases/tag/V0.15.1).
 See [connection instructions](../README.md#connect) and
 [`PcMenuServer.cs`](../Streamer/PcMenuServer.cs),
 [`BeamClient.Menu.cs`](../Beam/Assets/BeamClient.Menu.cs) and
@@ -228,9 +228,13 @@ availability and TLS provisioning. Hosting and publication are not done.
 
 ## Encrypted Direct network settings
 
-The encrypted and legacy PC entries are deliberately separate until the
-hardware release checks pass. The encrypted entry does not launch SteamVR.
-The same computer can appear twice. The SDK certificate, TLS menu identity
+V0.15.1 combines the encrypted and standard routes in a single PC card.
+The AVTL/3 discovery reply includes a short SDK identity hint and current
+backend alongside the PC identity and name. These are display hints, not
+authorization. Never combine two PCs by name. Older companions without the
+hint can show separate rows. A saved PC can remain visible offline. The
+Beam remembers up to 16 recent menu identities and names after video starts;
+these records grant no permissions. The SDK certificate, TLS menu identity
 and ALVR client ID serve different purposes. Stored credentials from the
 standalone test app are not shared with the installed Beam app.
 

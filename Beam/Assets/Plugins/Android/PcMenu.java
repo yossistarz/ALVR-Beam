@@ -38,6 +38,10 @@ public final class PcMenu extends Thread {
         this(activity.getNoBackupFilesDir(), host, 9946, expected);
     }
 
+    public static boolean known(Activity activity, String id) {
+        return !id.isEmpty() && new InputPairings(activity.getNoBackupFilesDir()).canResume(id);
+    }
+
     PcMenu(File folder, String host, int port, String expected) {
         super("AVTL-PC-menu");
         this.host = host;

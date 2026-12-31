@@ -22,7 +22,7 @@ import java.util.Set;
 public final class WifiDiscovery implements AutoCloseable {
     private final DatagramChannel channel;
     private final Set<InetAddress> broadcasts = new LinkedHashSet<>();
-    private final ByteBuffer buffer = ByteBuffer.allocate(128);
+    private final ByteBuffer buffer = ByteBuffer.allocate(160);
     private final int port;
 
     public static String vpnAddress(Activity activity) {

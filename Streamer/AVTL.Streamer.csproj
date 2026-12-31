@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <Product>ALVR Beam Streamer</Product>
-    <Version>0.15.0</Version>
+    <Version>0.15.1</Version>
     <AssemblyTitle>ALVR Beam Streamer</AssemblyTitle>
     <Description>ALVR Beam Streamer</Description>
     <TargetFramework>net10.0-windows</TargetFramework>

@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Net;
 using UnityEngine;
 
 namespace Avtl
@@ -17,6 +19,53 @@ namespace Avtl
         ulong linkRequest;
         bool linkScanning, linkConnecting;
         string linkRoute;
+        readonly List<DiscoveredPc> linkHosts = new List<DiscoveredPc>();
+        [Serializable] sealed class RecentPc { public string id, name, tag; }
+        [Serializable] sealed class History { public List<RecentPc> pcs = new List<RecentPc>(); }
+        History recent;
+
+        void LoadRecentPcs()
+        {
+            linkHosts.Clear();
+            recent = new History();
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+            var data = PlayerPrefs.GetString("pc.recent", "");
+            if (data.Length != 0) recent = JsonUtility.FromJson<History>(data);
+#endif
+        }
+
+        void CheckKnownPc(DiscoveredPc pc)
+        {
+            if (pc.Id == null) return;
+            var entry = hosts.Find(h => h.Id == pc.Id);
+            if (entry == null || entry.Known) return;
+            entry.Known = recent.pcs.Exists(r => r.id == pc.Id) || PlayerPrefs.HasKey("pc.mode." + pc.Id);
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+            if (entry.Known) return;
+            using var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
+            using var activity = player.GetStatic<AndroidJavaObject>("currentActivity");
+            using var menu = new AndroidJavaClass("com.avtl.beam.PcMenu");
+            entry.Known = menu.CallStatic<bool>("known", activity, pc.Id);
+#endif
+        }
+
+        void ShowComputers(bool scanning)
+        {
+            var list = new List<DiscoveredPc>(hosts);
+            foreach (var saved in recent.pcs)
+            {
+                var pc = hosts.Find(h => h.Id == saved.id);
+                if (pc != null)
+                {
+                    pc.LinkTag ??= saved.tag;
+                    continue;
+                }
+                list.Add(new DiscoveredPc(IPAddress.None, saved.name, saved.id)
+                    { Offline = true, Known = true, LinkTag = saved.tag });
+            }
+            if (!linkScanning) list.AddRange(linkHosts);
+            phone.ShowHosts(list, scanning);
+        }
 
         void EndLink()
         {
@@ -81,14 +130,17 @@ namespace Avtl
                 var item = JsonUtility.FromJson<DirectLink.Message>(json);
                 switch (item.Type)
                 {
+                    case "saved":
                     case "device":
-                        if (!linkScanning || linkConnecting || hosts.Count >= 64) break;
-                        hosts.Add(new DiscoveredPc(DirectLink.Proxy, item.Name)
-                            { LinkId = item.ID, LinkPaired = item.Paired });
+                        if (!linkScanning || linkConnecting) break;
+                        linkHosts.RemoveAll(h => h.LinkId == item.ID);
+                        if (linkHosts.Count < 64)
+                            linkHosts.Add(DiscoveredPc.NetworkPeer(item.ID,item.Name,item.Paired,
+                                item.Type == "saved",item.Route ?? ""));
                         break;
                     case "done":
                         linkScanning = false;
-                        if (!linkConnecting) phone.ShowHosts(hosts, scan != null);
+                        if (!linkConnecting) ShowComputers(scan != null);
                         break;
                     case "confirm":
                         linkRequest = item.Request;
@@ -181,9 +233,11 @@ namespace Avtl
                 if (item.StartsWith("@", StringComparison.Ordinal))
                 {
                     menuId = item.Substring(1);
-                    if (selectedPc.LinkId != null)
-                        selectedPc = new DiscoveredPc(DirectLink.Proxy, selectedPc.Name, menuId)
-                            { LinkId = selectedPc.LinkId, LinkPaired = true };
+                    if (selectedPc.Id == null)
+                        selectedPc = new DiscoveredPc(selected, selectedPc.Name, menuId) {
+                            LinkId = selectedPc.LinkId, LinkPaired = selectedPc.LinkPaired,
+                            RequestedMode = selectedPc.RequestedMode, LinkTag = selectedPc.LinkTag
+                        };
                     rememberMode = PlayerPrefs.HasKey(ModeKey);
                     menuCode = null;
                     menuNotice = null;
@@ -191,6 +245,12 @@ namespace Avtl
                 }
                 var next = JsonUtility.FromJson<PcMenuState>(item);
                 if (next == null || menuId == null) { MenuLost("Invalid PC menu response."); return; }
+                if (selectedPc.RequestedMode == PcMenuState.Steam && selectedPc.LinkTag?.Length == 32)
+                {
+                    // Switching to encrypted Direct requires a new transport, not a mode change over this socket.
+                    next.direct = false;
+                    if (!next.busy && !next.steam) next.message = "SteamVR unavailable. Go back to Computers to use Direct.";
+                }
                 options = next;
                 if (!menuOpen) continue;
                 if (choosing)
@@ -207,8 +267,9 @@ namespace Avtl
                 if (firstMenu)
                 {
                     firstMenu = false;
-                    int preferred = PlayerPrefs.GetInt(ModeKey, 0);
-                    if (rememberMode && options.Allows(preferred))
+                    int preferred = selectedPc.RequestedMode;
+                    if (preferred == 0 && rememberMode) preferred = PlayerPrefs.GetInt(ModeKey, 0);
+                    if (preferred != 0 && options.Allows(preferred))
                     {
                         MenuAction(preferred);
                         continue;
@@ -232,6 +293,15 @@ namespace Avtl
 
         void SaveMenuChoice()
         {
+            if (menuId != null && options != null && !string.IsNullOrEmpty(options.pc))
+            {
+                recent.pcs.RemoveAll(pc => pc.id == menuId);
+                recent.pcs.Insert(0, new RecentPc { id = menuId, name = options.pc,
+                    tag = selectedPc.LinkId?.Substring(0,32) ?? selectedPc.LinkTag });
+                if (recent.pcs.Count > 16) recent.pcs.RemoveAt(16);
+                PlayerPrefs.SetString("pc.recent", JsonUtility.ToJson(recent));
+                PlayerPrefs.Save();
+            }
             if (rememberMode && menuId != null && requestedMode != 0)
             {
                 PlayerPrefs.SetInt(ModeKey, requestedMode);
@@ -291,7 +361,7 @@ namespace Avtl
             string message = menuNotice ?? options?.message;
             if (linkRoute != null && string.IsNullOrEmpty(message)) message = linkRoute;
             phone.ShowMenu(title, menuCode, choosing ? null : options,
-                string.IsNullOrEmpty(message) ? "Choose what to stream" : message,
+                menuCode != null ? menuNotice : string.IsNullOrEmpty(message) ? "Choose what to stream" : message,
                 rememberMode, legacyMenu, MenuAction, menuLink == null && !linkConnecting && selectedPc.LinkId == null);
             Refresh();
         }
@@ -318,9 +388,9 @@ namespace Avtl
                     menuNotice ?? options?.message ?? "Check Beam Pro");
                 return;
             }
-            string Row(int value, string text) => !options.Allows(value) ? "" :
-                "\n" + (highlighted == value ? "> " : "") + (options.active == value ? "Resume " : "") + text;
-            hud.text = title + Row(PcMenuState.Direct, options.DirectTitle) + Row(PcMenuState.Steam, "SteamVR")
+            string Row(int value) => !options.Allows(value) ? "" :
+                "\n" + (highlighted == value ? "> " : "") + PcMenuState.ActionTitle(value, options.active == value);
+            hud.text = title + Row(PcMenuState.Direct) + Row(PcMenuState.Steam)
                 + "\n+/- select  |  Multi confirm";
         }
     }

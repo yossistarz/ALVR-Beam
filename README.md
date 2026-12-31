@@ -26,7 +26,7 @@ run.bat
 
 ## Direct mode (experimental, Windows x64)
 
-**Encrypted Direct (experimental, V0.15.0):** Both V0.15.0 release packages
+**Encrypted Direct (experimental):** Both V0.15.1 release packages
 include the adapter. To build from source, use the separate
 `UdpWholePunchSdk` checkout beside this repository or set `BEAM_PUNCH_SDK`
 to its absolute path. Use its Go 1.27.5 and LLVM-MinGW toolchain. Rebuild
@@ -34,13 +34,15 @@ Android without `-ReuseNative` and build the Windows companion with `-Direct`.
 Without the SDK checkout a clean build supports only the original network path.
 
 On the same Wi-Fi, open the matching Streamer and launch the Beam app through
-MyGlasses. Wait for the scan to finish. Use **Next PC** to find **Encrypted
-Direct**, then **Pair for Direct**. Compare and confirm the code on both
+MyGlasses. On **Computers**, expand your PC, select **Direct** and tap
+**Pair for Direct**. Compare and confirm the code on both
 screens. This saves network trust only. Confirm a separate menu code if
-requested, choose Direct, then approve the matching ALVR client on the PC.
+requested, then approve the matching ALVR client on the PC.
 Keyboard and mouse access still requires its own pairing during a trusted
 stream. An encrypted connection never silently falls back to legacy Direct.
-Use the ordinary PC entry for SteamVR or legacy Direct.
+Next time, tap **Start Direct Connection** or **Resume Direct Connection**.
+Select **SteamVR** on the same card for the standard ALVR path. Tap the
+connection details line for the explicit unencrypted legacy Direct option.
 
 Encrypted Direct defaults to LAN and optional Tailscale discovery. For provider
 order or a self-hosted coordinator, see [network settings](docs/direct-architecture.md#encrypted-direct-network-settings).
@@ -116,14 +118,14 @@ The capture reads Unity's stereo texture array before XREAL timewarp. The motion
 
 1. `run.bat` opens the Windows companion. **On startup > Choose on Beam** waits without launching a video backend. You can also start in Direct or SteamVR mode. Windows mode buttons update the saved preference. `--auto`, `--direct` and `--steamvr` override it for one launch. For SteamVR, set up the **ALVR Dashboard 20.14.1** driver on the PC first. Use only one Dashboard installation at a time.
 2. Install `Build\ALVR-Beam.apk` on the Beam Pro. With a previously authorized Android device, use `adb -s DEVICE install -r Build\ALVR-Beam.apk`. An update requires the same signing key.
-3. Connect the glasses, launch **ALVR Beam** from **MyGlasses**, and select the PC. A saved input pairing authenticates the menu over its own TLS connection on TCP 9946. Otherwise compare the code and confirm on both devices for this connection only. Menu approval does not pair input or authorize ALVR. With an older companion use **Use current PC mode** to keep its existing video workflow.
-4. Pick **Beam Direct**, the enabled Direct app (for example **Windows AR Space**), **SteamVR**, or **Resume** for an available running backend. Use the Beam screen or, on supported glasses, the +/- keys and multi-function button. The Streamer never accepts a path from the Beam, takes over another active stream or terminates SteamVR. For Direct, configure **Choose app** and opt into auto-start on the PC. It starts only after a trusted stream is active. Match the ALVR client ID on Windows before granting trust.
+3. Launch **ALVR Beam** from **MyGlasses**. Select a computer under **My PCs** or **New on Wi-Fi**, then choose **Direct** or **SteamVR** and use the highlighted action. **Refresh** rescans. Use both V0.15.1 apps for grouped routes; older versions can appear separately. [Preview the start screen](mock/start.html) by opening it locally.
+4. A saved input pairing authenticates the menu over TLS. Otherwise compare the menu code on both devices for this connection only. This does not pair input or authorize ALVR. The chosen mode starts after approval if available. Match the ALVR client ID on Windows before granting trust. A Direct producer can be configured with **Choose app** and optional auto-start on Windows; its executable is never selected by the Beam. With an older companion use **Use current PC mode** to keep its existing video workflow.
 5. **Remember choice** saves the mode for this certificate-derived server ID after the first decoded frame. **End stream** returns to the connected menu; turn remembering off there to choose again next time. **Disconnect PC** leaves the menu and resumes discovery.
 6. For PC input, compare the separate code and confirm on **both** devices while streaming. Use the phone keyboard or touchpad without accessories, or pair peripherals in Android Bluetooth settings. The gear opens permissions, pointer height, overlay and stabilization. [Try the offline UI mock](mock/remote.html) by opening it locally in a browser.
 
 **Multiple PCs and VPNs:** Scan looks for Streamers on local Wi-Fi, including unpaired PCs, when Android and the VPN allow LAN access. With V0.14.3 on both ends, the Windows Streamer also uses the installed Tailscale client (`%ProgramFiles%\Tailscale\tailscale.exe status --json`) to send small discovery announcements to online Android peers. An announcement contains a route hint, not the PC name, server ID or pairing material. While scanning, the Beam listens on the active VPN's Tailscale IPv4 address, asks responding PCs for their identity, and prefers Wi-Fi if the same server answers both ways. The PC name and server ID are public to peers allowed to query discovery. No API key, embedded SDK or cloud coordinator is required.
 
-Allow discovery on UDP 9946 between the devices in both directions. If the CLI is unavailable, announcements are blocked or a PC is running an older version, use **Enter IP manually** with its Tailscale IPv4. The Streamer shows the active path as Local, Tailscale Direct or Tailscale Relay when known. Tailscale Direct means a peer-to-peer network path, not the Direct rendering mode.
+Allow discovery on UDP 9946 between the devices in both directions. If the CLI is unavailable, announcements are blocked or a PC is running an older version, use **Enter IP address** with its Tailscale IPv4. The Streamer shows the active path as Local, Tailscale Direct or Tailscale Relay when known. Tailscale Direct means a peer-to-peer network path, not the Direct rendering mode.
 
 **Auto packet size** in the Windows Streamer tests each new Direct UDP connection after approval. It uses short non-fragmenting IPv4 echo probes, selects the largest tested size with at least two of three replies, and never exceeds the saved ALVR size. If probes are blocked or unreliable, it falls back to at most 1200 bytes. Uncheck it to use the saved size on the next connection. The test does not change the profile, discovery packets, streaming resolution or bitrate target. Both ends negotiate the same size. A 1248-byte ALVR setting fits a 1280-byte IPv4 tunnel after ALVR and UDP/IP headers.
 

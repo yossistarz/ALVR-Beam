@@ -43,6 +43,8 @@ public sealed class Host : IDisposable
     public bool IsStreaming(IPAddress ip) => ip.Equals(streamingPeer);
     public volatile bool GameActive;
     public string? ServerId { get; set; }
+    internal volatile string? LinkTag;
+    internal volatile int ActiveMode;
     internal static string Identity(byte[] certificate) =>
         Convert.ToHexStringLower(SHA256.HashData(SHA256.HashData(certificate)).AsSpan(0, 16));
     public void DirectUnavailable() => SetVideoStatus(VideoProbe.Unavailable, "Direct is not running.");
@@ -65,6 +67,7 @@ public sealed class Host : IDisposable
 
     internal void SelectBackend(int mode, bool automatic)
     {
+        ActiveMode = 0;
         direct = mode == PcMenuState.Direct;
         api = new Uri($"http://127.0.0.1:{(direct ? 18082 : 8082)}/api/");
         AutomaticCompatibility = automatic;
@@ -98,6 +101,7 @@ public sealed class Host : IDisposable
         advertiser = udp;
         var query = Encoding.ASCII.GetBytes(Discovery.Query);
         var identify = Encoding.ASCII.GetBytes(Discovery.IdentityQuery);
+        var catalog = Encoding.ASCII.GetBytes(Discovery.CatalogQuery);
         var identity = Encoding.UTF8.GetBytes(Discovery.IdentityPrefix + ServerId + " " + Environment.MachineName);
         var view = Encoding.ASCII.GetBytes(Discovery.View);
         var reply = Encoding.UTF8.GetBytes(Discovery.Prefix + Environment.MachineName);
@@ -109,6 +113,11 @@ public sealed class Host : IDisposable
                 await udp.SendAsync(reply, request.RemoteEndPoint, stop).ConfigureAwait(false);
             else if (ServerId != null && request.Buffer.AsSpan().SequenceEqual(identify))
                 await udp.SendAsync(identity, request.RemoteEndPoint, stop).ConfigureAwait(false);
+            else if (ServerId != null && request.Buffer.AsSpan().SequenceEqual(catalog))
+            {
+                var row = $"{Discovery.CatalogPrefix}{ServerId} {LinkTag ?? "-"} {ActiveMode} {Environment.MachineName}";
+                await udp.SendAsync(Encoding.UTF8.GetBytes(row), request.RemoteEndPoint, stop).ConfigureAwait(false);
+            }
             else if (VideoProbe.Request(request.Buffer) is string probe)
             {
                 var snapshot = video;
