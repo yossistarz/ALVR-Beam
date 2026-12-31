@@ -3,8 +3,7 @@ param([string]$Editor = 'C:\Program Files\Unity\Hub\Editor\6000.3.5f2\Editor')
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = Split-Path $PSScriptRoot
-$sdk = $env:BEAM_PUNCH_SDK
-if (!$sdk) { $sdk = Join-Path (Split-Path $root) 'UdpWholePunchSdk' }
+$sdk = & "$root\Native\ResolveLink.ps1"
 $src = "$root\Native\Link"
 $bin = "$root\.deps\link-bin"
 New-Item -ItemType Directory -Force $bin | Out-Null

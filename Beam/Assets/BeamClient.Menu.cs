@@ -92,6 +92,7 @@ namespace Avtl
                 var settings = new DirectLink.Settings { Interface = "wlan0" };
                 string path = Path.Combine(Application.persistentDataPath, "direct-link.json");
                 if (File.Exists(path)) JsonUtility.FromJsonOverwrite(File.ReadAllText(path), settings);
+                settings.ApplyService(PlayerPrefs.HasKey(ServiceKey) ? PlayerPrefs.GetString(ServiceKey) : null);
                 settings.Directory = Path.Combine(dir.Call<string>("getAbsolutePath"), "DirectLink");
                 settings.Name = "Beam Pro";
                 link = new DirectLink(JsonUtility.ToJson(settings), false);
@@ -135,6 +136,11 @@ namespace Avtl
                 switch (item.Type)
                 {
 #if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+                    case "suggestion":
+                    case "unverified":
+                    case "suggestionsDone":
+                        ReceiveSuggestion(item);
+                        break;
                     case "paired":
                         book.Remember(item.Name,direct:item.ID);
                         SaveBook();

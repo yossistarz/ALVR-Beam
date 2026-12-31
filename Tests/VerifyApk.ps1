@@ -46,7 +46,7 @@ try {
         if (!$zip.GetEntry('lib/arm64-v8a/libbeam_link.so').Length) { throw 'Missing Direct networking SDK' }
         if (!$zip.GetEntry('assets/DirectLink-NOTICES.txt').Length) { throw 'Missing Direct networking notices' }
     }
-    foreach ($asset in 'index.html','computers.css','manage.css','native.css','computers.js','views.js','native.js') {
+    foreach ($asset in 'index.html','computers.css','manage.css','coordinator.css','suggestions.css','native.css','computers.js','views.js','coordinator.js','native.js') {
         $entry = $zip.GetEntry("assets/Panels/$asset")
         if (!$entry.Length) { throw "Missing device panel asset: $asset" }
         $stream = $entry.Open()

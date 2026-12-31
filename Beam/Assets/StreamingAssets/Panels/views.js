@@ -184,6 +184,7 @@ function render(side) {
       <div class="pane ${m.page==='Computers'?'computers':''}">${content(m)}</div>`;
     syncRefresh();
   }
+  serviceRow(side);
 }
 function renderAll() { render('pc'); render('phone'); }
 function show(side,title,body,accept='',destructive=false) {

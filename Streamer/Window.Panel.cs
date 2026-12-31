@@ -15,6 +15,9 @@ public partial class StreamerWindow
 {
     private static string PanelFolder => Path.GetDirectoryName(ManualVideo)!;
     private static string BookPath => Path.Combine(PanelFolder,"devices.json");
+    private static string CoordinatorFile => Path.Combine(PanelFolder,"coordinator.url.txt");
+    private readonly DirectLink.ServiceCheck serviceCheck = new();
+    private string? coordinator;
     private static readonly JsonSerializerOptions BookJson = new() { IncludeFields = true, IgnoreReadOnlyProperties = true };
     private const string Origin = "https://beam.invalid/";
     private WebView2? panelView;
@@ -208,7 +211,7 @@ public partial class StreamerWindow
             remote=Discovery.IsTailAddress(ip),grants=new bool[3] });
         var prompt=Approval();
         var json=JsonSerializer.Serialize(new {
-            devices,nearby,history=book.history,connected,prompt,
+            devices,nearby,history=book.history,connected,prompt,coordinator,
             requests=requests.Select(kv=>new {id=kv.Key,name=kv.Value.Id,label="Match the headset ID on the Beam"}),
             name=Environment.MachineName, mode=backend==0?"Choose on Beam":direct?"Direct":"SteamVR",
             network=Environment.MachineName+" · Network details",details=Details.Text,
@@ -261,6 +264,27 @@ public partial class StreamerWindow
             var saved=book.Find(id);
             switch (action)
             {
+              case "checkService":
+                  int? version=await serviceCheck.Check(id,value);
+                  if (version.HasValue && panelReady && panelView!=null && !stop.IsCancellationRequested)
+                      panelView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new {healthId=id,version}));
+                  return;
+              case "saveService":
+                  if (activePeer!=null || linkRequest!=0 || changing) {
+                      Notify("Disconnect Direct before changing the coordinator."); return;
+                  }
+                  if (!serviceCheck.Accept(id,value)) {
+                      Notify("Check the service again before saving."); return;
+                  }
+                  Directory.CreateDirectory(PanelFolder);
+                  File.WriteAllText(CoordinatorFile+".new",value);
+                  File.Move(CoordinatorFile+".new",CoordinatorFile,true);
+                  link?.Dispose();
+                  link=null;
+                  sharedTailnet=null;
+                  StartLink();
+                  if (link==null) Notify("Direct is unavailable. Check your network settings.");
+                  break;
                 case "ready":
                     Fallback.Visibility=Visibility.Collapsed;
                     WindowStyle=WindowStyle.None;

@@ -130,6 +130,7 @@ document.querySelector('main').addEventListener('click',e=>{
   }
   m.note='';
   switch(command) {
+    case 'coordinator':return previewService(side);
     case 'device':m.id=Number(arg);m.page='detail';break;
     case 'forget':return forget(side);
     case 'revoke':return forget(side,Number(arg));
@@ -221,4 +222,64 @@ $('#offline').onclick=()=>{
 };
 $('#reset').onclick=()=>location.reload();
 view(innerWidth<=930?'phone':'both');
-renderAll();
+const healthPreview=$('#health-preview');
+const identityPreview=$('#identity-preview');
+function checkService(m,id) {
+  m.healthResult(id,offline || healthPreview.value==='offline'?0:healthPreview.value==='version'?2:1);
+}
+function saveService(side,value) {
+  models[side].coordinator=value;
+  render(side);
+  if(side==='pc' && $('#phone .suggestions:not([hidden])'))refreshSuggestions();
+}
+// Simulate a new, mutually authenticated LAN request, not a pairing-time cache.
+function verifiedSuggestions() {
+  const urls=new Map();
+  let rejected=false;
+  for(const d of phone.devices) {
+    if(identityPreview.value==='none' || !online(d) || d.remote || !d.grants[0])continue;
+    if(d.id===1 && !pc.devices.some(p=>p.id===1 && p.grants[0]))continue;
+    if(identityPreview.value==='mismatch' && d.id===1) {rejected=true;continue;}
+    const url=d.id===1?pc.coordinator:d.service;
+    if(!url)continue;
+    if(!urls.has(url))urls.set(url,[]);
+    urls.get(url).push(d.name);
+  }
+  return {urls,rejected};
+}
+let simulationTimer;
+function requestSuggestions(id) {
+  simulationTimer=setTimeout(()=>{
+    const {urls,rejected}=verifiedSuggestions();
+    phone.lookup?.(id,urls,rejected);
+  },450);
+}
+function stopLookup(){clearTimeout(simulationTimer);}
+function previewService(side,demo=false,expand=false) {
+  serviceDialog(side,'https://coord.example.org',demo,expand);
+}
+identityPreview.onchange=()=>{
+  const toggle=$('#phone .suggest-toggle');
+  if(!toggle || toggle.closest('.endpoint').hidden)previewCoordinators(true);
+  else if(toggle.getAttribute('aria-expanded')==='false')toggle.click();
+  else refreshSuggestions();
+};
+healthPreview.onchange=()=>document.querySelectorAll('.coordinator .retry').forEach(b=>b.click());
+function previewCoordinators(suggestions) {
+  if(innerWidth<=930 && document.body.dataset.view==='both')view('phone');
+  if(suggestions) {
+    pc.coordinator ??= 'https://coord.example.org';
+    const laptop=phone.devices.find(d=>d.id===3);
+    if(laptop)Object.assign(laptop,{online:true,service:'https://travel.example.org'});
+  }
+  pc.page='Settings';
+  phone.page='Devices';
+  renderAll();
+  previewService('pc',true);
+  previewService('phone',true,suggestions);
+}
+$('#coordinator-preview').onclick=()=>previewCoordinators(false);
+$('#suggestions-preview').onclick=()=>previewCoordinators(true);
+if(location.hash==='#suggestions')previewCoordinators(true);
+else if(location.hash==='#coordinator')previewCoordinators(false);
+else renderAll();

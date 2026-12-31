@@ -5,6 +5,8 @@ import (
 	"context"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"runtime"
@@ -12,8 +14,50 @@ import (
 	"testing"
 	"time"
 
-	punch "udpwholepunch.local/sdk"
+	punch "github.com/yossistarz/UdpWholePunchSdk"
 )
+
+func TestCoordinatorReplyOnlyExposesSavedURL(t *testing.T) {
+	const endpoint = "https://coordinator.example.org"
+	var peer punch.Peer
+	get := coordinatorHandler(endpoint)
+	data, err := get(t.Context(), peer, coordinatorMethod, nil)
+	if err != nil || string(data) != endpoint {
+		t.Fatal("missing saved endpoint")
+	}
+	if _, err = get(t.Context(), peer, "unknown", nil); err == nil {
+		t.Fatal("unhandled method")
+	}
+	if _, err = get(t.Context(), peer, coordinatorMethod, []byte("extra")); err == nil {
+		t.Fatal("unexpected payload")
+	}
+	for _, url := range []string{"", "https://user@example.org", endpoint + "?query=bad", "http://example.org"} {
+		if b, _ := coordinatorHandler(url)(t.Context(), peer, coordinatorMethod, nil); len(b) != 0 {
+			t.Fatal("invalid configuration shared")
+		}
+	}
+}
+
+func TestCoordinatorCompatibility(t *testing.T) {
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			io.WriteString(w, `{"service":"udpwholepunch","apiVersion":1,"status":"ok"}`)
+		case "/next/health":
+			io.WriteString(w, `{"service":"udpwholepunch","apiVersion":2,"status":"ok"}`)
+		case "/other/health":
+			io.WriteString(w, `{"apiVersion":1,"status":"ok"}`)
+		default:
+			http.Redirect(w, r, "/health", 302)
+		}
+	}))
+	defer s.Close()
+	for url, want := range map[string]int{s.URL: 1, s.URL + "/next/": 2, s.URL + "/other": -2, s.URL + "/redirect": 0, s.URL + "?key=bad": -1, "http://example.org": -1} {
+		if got := checkCoordinator(url, s.Client()); got != want {
+			t.Errorf("got %d, expected %d", got, want)
+		}
+	}
+}
 
 func TestSharedTailnetRefresh(t *testing.T) {
 	var n node

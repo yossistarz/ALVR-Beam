@@ -30,13 +30,24 @@ namespace Avtl
         }
         [Serializable] sealed class HomeState
         {
-            public string tracking, updated;
+            public string tracking, updated, coordinator;
             public bool scanning;
             public List<HomeDevice> devices = new List<HomeDevice>(), nearby = new List<HomeDevice>();
             public List<DeviceBook.Change> history;
             public HomePrompt panel;
         }
         [Serializable] sealed class HomeNotice { public string toast; }
+        [Serializable] sealed class HealthReply { public string healthId; public int version; }
+        [Serializable] sealed class Suggestion { public string name, url; }
+        [Serializable] sealed class Suggestions
+        {
+            public string lookupId;
+            public bool rejected;
+            public List<Suggestion> choices = new List<Suggestion>();
+        }
+        Suggestions suggestions;
+        const string ServiceKey = "pc.httpCoordinator";
+        readonly DirectLink.ServiceCheck serviceCheck = new DirectLink.ServiceCheck();
         const string BookKey = "pc.devices";
         readonly Dictionary<string,PcCard> targets = new Dictionary<string,PcCard>();
         DeviceBook book;
@@ -155,6 +166,7 @@ namespace Avtl
             }
             if (!homeReady) return;
             var state = new HomeState {
+                coordinator=PlayerPrefs.GetString(ServiceKey,""),
                 tracking=mode==Tracking.None?"Waiting for glasses":(device??"XREAL").Replace("XREAL ","")+
                     (mode==Tracking.Position?" · 6DoF":" · 3DoF"),
                 updated=lastCheck,scanning=scan!=null || linkScanning,history=book.history,panel=Prompt()
@@ -189,6 +201,9 @@ namespace Avtl
 
         void CloseHome()
         {
+            if (suggestions!=null) link?.Suggestions(0);
+            suggestions=null;
+            serviceCheck.Cancel();
             if (home==null) return;
             home.Call("close");
             home.Dispose();
@@ -227,6 +242,26 @@ namespace Avtl
             Scan();
         }
 
+        void ReceiveSuggestion(DirectLink.Message item)
+        {
+            if (suggestions==null || item.Request.ToString()!=suggestions.lookupId || home==null) return;
+            if (item.Type=="suggestionsDone")
+            {
+                home.Call("update",JsonUtility.ToJson(suggestions));
+                suggestions=null;
+            }
+            else if (item.Type=="unverified") suggestions.rejected=true;
+            else if (book.Match(direct:item.ID) is DeviceBook.Entry saved)
+                suggestions.choices.Add(new Suggestion {name=saved.Title,url=item.URL});
+        }
+
+        async void CheckService(HomeCommand command)
+        {
+            int? result = await serviceCheck.Check(command.id,command.value);
+            if (result.HasValue && home!=null && homeReady && !live && !suspended)
+                home.Call("update",JsonUtility.ToJson(new HealthReply {healthId=command.id,version=result.Value}));
+        }
+
         void PollHome()
         {
             if (home==null || live || suspended) return;
@@ -255,6 +290,29 @@ namespace Avtl
                 var record=book.Find(command.id);
                 switch (command.action)
                 {
+                    case "suggestions":
+                        if (!ulong.TryParse(command.id,out var request) || command.id!=request.ToString()) break;
+                        suggestions=request==0?null:new Suggestions {lookupId=command.id};
+                        if (link?.Suggestions(request)!=true && suggestions!=null)
+                        {
+                            home.Call("update",JsonUtility.ToJson(suggestions));
+                            suggestions=null;
+                        }
+                        break;
+                    case "checkService":
+                        CheckService(command);
+                        break;
+                    case "saveService":
+                        if (!serviceCheck.Accept(command.id,command.value) || linkConnecting || scanPending)
+                        {
+                            home.Call("update","{\"toast\":\"Check the service again before saving.\"}");
+                            break;
+                        }
+                        PlayerPrefs.SetString(ServiceKey,command.value);
+                        PlayerPrefs.Save();
+                        targets.Clear();
+                        Scan();
+                        break;
                     case "scan":
                         if (scan==null && !linkScanning) Scan();
                         break;

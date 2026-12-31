@@ -2,17 +2,106 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
-	punch "udpwholepunch.local/sdk"
+	punch "github.com/yossistarz/UdpWholePunchSdk"
+	"github.com/yossistarz/UdpWholePunchSdk/polling"
 )
+
+const coordinatorMethod = "beam.coordinator.get.v1"
+
+func validService(endpoint string) bool {
+	if endpoint == "" || len(endpoint) > 512 || strings.ContainsAny(endpoint, "\x00\r\n") {
+		return false
+	}
+	_, err := punch.NewHTTPPolling(endpoint, nil)
+	return err == nil
+}
+
+func coordinatorHandler(endpoint string) func(context.Context, punch.Peer, string, []byte) ([]byte, error) {
+	return func(ctx context.Context, _ punch.Peer, method string, data []byte) ([]byte, error) {
+		if method != coordinatorMethod || len(data) != 0 || ctx.Err() != nil {
+			return nil, punch.ErrRequest
+		}
+		if !validService(endpoint) {
+			return nil, nil
+		}
+		return []byte(endpoint), nil
+	}
+}
+
+func (n *node) suggestions(ctx context.Context, request uint64) {
+	defer n.emit(event{Type: "suggestionsDone", Request: request})
+	peers, err := n.client.DiscoverLAN(ctx)
+	if err != nil {
+		return
+	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	slots := make(chan struct{}, 4)
+	for _, hint := range peers {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			peer, data, err := hint.Request(ctx, coordinatorMethod, nil)
+			if ctx.Err() != nil {
+				return
+			}
+			if errors.Is(err, punch.ErrVerification) {
+				n.emit(event{Type: "unverified", Request: request})
+			} else if err == nil && validService(string(data)) {
+				n.emit(event{Type: "suggestion", Request: request, ID: peer.ID, Name: peer.Name, URL: string(data)})
+			}
+		})
+	}
+}
+
+// Never give the panel network access. This native check uses the same HTTPS
+// policy as the polling provider, without sending any discovery data.
+func checkCoordinator(endpoint string, client *http.Client) int {
+	if !validService(endpoint) {
+		return -1
+	}
+	c := *client
+	c.Jar = nil
+	c.Timeout = 5 * time.Second
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := c.Get(strings.TrimRight(endpoint, "/") + "/health")
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
+	var result struct {
+		Service string `json:"service"`
+		Version int    `json:"apiVersion"`
+		Status  string `json:"status"`
+	}
+	if err != nil || len(data) > 4096 || json.Unmarshal(data, &result) != nil || result.Service != polling.Service || result.Version < 1 || result.Version > 9999 {
+		return -2
+	}
+	if result.Status != "ok" {
+		return 0
+	}
+	return result.Version
+}
 
 // Only local ALVR sockets use these ports. No port or destination comes from
 // the wire. The inner TLS menu and input channels remain independent streams.

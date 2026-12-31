@@ -1,0 +1,25 @@
+.coordinator .setup-tip,.coordinator .suggestions {
+  background:#20212a; border:1px solid #3c3d49; border-radius:12px; margin-top:8px;
+}
+.setup-tip { display:flex; align-items:flex-start; gap:10px; padding:13px }
+.setup-tip svg { color:var(--orange) }
+.setup-tip b { color:var(--ink) }
+.setup-tip small { display:block; margin-top:4px }
+#phone .coordinator .endpoint { position:relative }
+.suggest-field { display:block }
+.suggest-field input { padding-right:42px; min-height:44px }
+.suggest-toggle { position:absolute; right:1px; top:25px; width:42px; padding:0; color:var(--orange) }
+.suggest-toggle svg { transform:rotate(90deg); width:16px }
+.suggest-toggle[aria-expanded=true] svg { transform:rotate(-90deg) }
+.suggestions { overflow:auto; max-height:208px }
+.suggestions-title { display:flex; align-items:center; gap:6px; padding:0 8px 0 11px; min-height:40px; font-size:12px; color:var(--mint) }
+.suggestions-title.checking { color:var(--muted) }
+#phone .suggestions .lookup-again { color:var(--muted); margin-left:auto; padding:0; width:36px; min-height:38px }
+.suggestions .not-verified { color:var(--red) }
+.suggestions-title svg { width:14px; height:14px }
+.suggestions>small { display:block; padding:0 12px 12px }
+#phone .suggestions .row { padding:9px 11px; border-top:1px solid var(--line); min-height:55px }
+#phone .suggestions .text b { font-size:14px }
+#phone .suggestions .text small { overflow-wrap:anywhere; white-space:normal; margin-top:1px }
+.setup-tip .sharing-rule,.verified-source:not([hidden]) { display:flex; align-items:flex-start; gap:6px; margin-top:10px; color:var(--mint) }
+.setup-tip .sharing-rule svg,.verified-source svg { color:inherit; width:15px; height:16px }

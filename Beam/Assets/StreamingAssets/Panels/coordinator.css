@@ -1,0 +1,18 @@
+#phone .coordinator-card { margin-bottom:12px }
+#phone .coordinator-card .text b { white-space:normal; font-size:14px }
+.coordinator-card .row>svg:first-child { color:var(--orange); width:20px }
+.coordinator-card .configured small { color:var(--mint) }
+.sheet .coordinator { max-height:100%; overflow:auto }
+.coordinator .service-switch { display:flex; align-items:center; justify-content:space-between; gap:12px;
+  border-block:1px solid var(--line); padding:12px 0; margin:16px 0; color:var(--ink); font-size:14px }
+.coordinator .toggle { flex:none }
+#phone .coordinator .toggle { min-height:28px }
+.coordinator input { margin-top:5px; min-width:0 }
+.coordinator .health { display:flex; gap:8px; align-items:center; padding:10px 0 0; min-height:36px }
+.coordinator .health svg { flex:none; width:17px; height:17px }
+.coordinator [data-status=ok] { color:var(--mint) }
+.coordinator [data-status=error] { color:var(--red) }
+.coordinator .retry { color:var(--orange); padding:0; min-height:32px; font-size:13px }
+.coordinator .retry[hidden] { display:none }
+.coordinator .service-info { color:var(--muted); margin:10px 0 0 }
+.coordinator .service-info b { color:var(--ink) }

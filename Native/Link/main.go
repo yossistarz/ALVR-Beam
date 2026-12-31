@@ -8,13 +8,15 @@ import "C"
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
-	punch "udpwholepunch.local/sdk"
+	punch "github.com/yossistarz/UdpWholePunchSdk"
 )
 
 type event struct {
@@ -22,20 +24,23 @@ type event struct {
 	ID, Name, Code, Route string `json:",omitempty"`
 	Paired                bool   `json:",omitempty"`
 	Request               uint64 `json:",omitempty"`
+	URL                   string `json:",omitempty"`
 }
 
 type node struct {
-	client  *punch.Client
-	server  bool
-	ctx     context.Context
-	close   context.CancelFunc
-	events  chan event
-	active  atomic.Pointer[bridge]
-	busy    atomic.Bool
-	mu      sync.Mutex
-	request uint64
-	answer  chan bool
-	tailnet atomic.Pointer[tailnetSnapshot]
+	client     *punch.Client
+	server     bool
+	ctx        context.Context
+	close      context.CancelFunc
+	events     chan event
+	active     atomic.Pointer[bridge]
+	busy       atomic.Bool
+	mu         sync.Mutex
+	request    uint64
+	answer     chan bool
+	tailnet    atomic.Pointer[tailnetSnapshot]
+	lookupMu   sync.Mutex
+	stopLookup context.CancelFunc
 }
 
 type tailnetSnapshot struct {
@@ -127,22 +132,42 @@ func (n *node) attach(ctx context.Context, peer punch.Peer, session *punch.Sessi
 	}
 }
 
+//export beam_coordinator_check
+func beam_coordinator_check(endpoint *C.char) C.int {
+	if endpoint == nil {
+		return -1
+	}
+	return C.int(checkCoordinator(C.GoString(endpoint), http.DefaultClient))
+}
+
 //export beam_link_open
 func beam_link_open(raw *C.char, server C.int) C.uint64_t {
 	var settings struct {
 		punch.Settings
 		SharedTailnet bool
+		PollingURL    string
 	}
 	if raw == nil || json.Unmarshal([]byte(C.GoString(raw)), &settings) != nil {
 		return 0
 	}
+	// A manually configured WebSocket coordinator and the app's HTTP
+	// coordinator may coexist; never point one at the other's endpoint.
 	opts, err := settings.Options()
 	if err != nil {
 		return 0
 	}
+	if settings.PollingURL != "" {
+		httpProvider, err := punch.NewHTTPPolling(settings.PollingURL, nil)
+		if err != nil {
+			return 0
+		}
+		opts.Providers = append(opts.Providers, httpProvider)
+	}
 	n := &node{server: server != 0, events: make(chan event, 128)}
 	if !n.server {
 		opts.Transport.UDPReadBuffer = mediaReadBuffer
+	} else {
+		opts.OnLANRequest = coordinatorHandler(settings.PollingURL)
 	}
 	if n.server && settings.SharedTailnet {
 		for _, provider := range opts.Providers {
@@ -175,6 +200,29 @@ func beam_link_open(raw *C.char, server C.int) C.uint64_t {
 		}()
 	}
 	return C.uint64_t(id)
+}
+
+//export beam_link_suggestions
+func beam_link_suggestions(id, request C.uint64_t) C.int {
+	n := lookup(id)
+	if n == nil || n.server {
+		return 0
+	}
+	n.lookupMu.Lock()
+	defer n.lookupMu.Unlock()
+	if n.stopLookup != nil {
+		n.stopLookup()
+		n.stopLookup = nil
+	}
+	if request != 0 {
+		ctx, cancel := context.WithTimeout(n.ctx, 6*time.Second)
+		n.stopLookup = cancel
+		go func() {
+			defer cancel()
+			n.suggestions(ctx, uint64(request))
+		}()
+	}
+	return 1
 }
 
 //export beam_link_forget

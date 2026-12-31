@@ -46,10 +46,10 @@ public final class HomePanel {
     private String document() throws IOException {
         String nonce = UUID.randomUUID().toString();
         String html = asset("index.html").replace("'self'", "'nonce-" + nonce + "'");
-        for (String file : new String[]{"manage.css","computers.css","native.css"})
+        for (String file : new String[]{"manage.css","computers.css","coordinator.css","suggestions.css","native.css"})
             html = html.replace("<link rel=\"stylesheet\" href=\"" + file + "\">",
                 "<style nonce=\"" + nonce + "\">" + asset(file) + "</style>");
-        for (String file : new String[]{"computers.js","views.js","native.js"}) {
+        for (String file : new String[]{"computers.js","views.js","coordinator.js","native.js"}) {
             String tag = "<script defer src=\"" + file + "\"></script>";
             html = html.replace(tag,"").replace("</body>",
                 "<script nonce=\"" + nonce + "\">" + asset(file) + "</script></body>");

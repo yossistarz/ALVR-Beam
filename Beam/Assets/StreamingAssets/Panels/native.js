@@ -13,6 +13,10 @@ function send(action,id='',value='') {
   if(side==='phone')window.BeamPanel.post(json);
   else window.chrome.webview.postMessage(json);
 }
+function checkService(m,id,value) {send('checkService',id,value);}
+function saveService(side,value) {send('saveService',model.healthRequest,value);}
+function requestSuggestions(id) {send('suggestions',id);}
+function stopLookup() {send('suggestions','0');}
 function optionsFor(d) {
   const vr=modes.get(d.id) ?? (d.preferred===2);
   const options={vr,paired:d.grants[0],trusted:d.grants[1],remote:d.remote,resume:d.active===2};
@@ -63,6 +67,7 @@ function redraw() {
   for(const [i,el] of [$('.pane'),$('.connections')].entries())if(el)el.scrollTop=offsets[i]||0;
 }
 function closeSheet() {
+  cancelSuggestions();
   dismiss(side);
   pending=null;
   if(waiting) {
@@ -86,11 +91,21 @@ function notify(message) {
   toastTimer=setTimeout(()=>toast.remove(),4500);
 }
 function receive(data) {
+  if(data.lookupId){
+    const urls=new Map();
+    for(const {name,url} of data.choices||[]) {
+      if(!urls.has(url))urls.set(url,[]);
+      urls.get(url).push(name);
+    }
+    phone.lookup?.(data.lookupId,urls,data.rejected);
+    return;
+  }
+  if(data.healthId){model.healthResult?.(data.healthId,data.version);return;}
   if(data.toast){notify(data.toast);return;}
   const approval=data.prompt;
   if($('.sheet') && !promptId && !approval && !data.panel) {waiting=data;return;}
   if(promptId && approval?.id===promptId)return;
-  if($('.sheet'))dismiss(side);
+  if($('.sheet')){cancelSuggestions();dismiss(side);}
   waiting=pending=promptId=null;
   const existing=new Map([...model.devices,...model.nearby].map(d=>[d.id,d]));
   function reconcile(list) {
@@ -124,6 +139,7 @@ function closeDialog() {
   closeSheet();
 }
 function navigateBack() {
+  if(phone.hideChoices?.())return;
   if($('.sheet')) { closeDialog(); return; }
   if(side!=='phone')return;
   if(phone.panel) {
@@ -135,6 +151,7 @@ function navigateBack() {
 root.addEventListener('click',e=>{
   const b=e.target.closest('button');
   if(!b || b.disabled)return;
+  if(b.closest('.coordinator') && !b.dataset.act)return;
   if(b.id==='scan'){send('scan');return;}
   const [command,arg]=(b.dataset.act || b.dataset.action || 'mode').split(':');
   if(command==='cancel'){closeDialog();return;}
@@ -147,6 +164,7 @@ root.addEventListener('click',e=>{
     return;
   }
   switch(command) {
+    case 'coordinator':serviceDialog(side,'');break;
     case 'device':model.detailParent=model.page;model.id=arg;navigate('detail');break;
     case 'Devices':
       if(side==='phone' && model.page==='detail')navigateBack();

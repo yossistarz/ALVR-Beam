@@ -14,7 +14,7 @@ driver and the existing SteamVR path alone.**
 | PC-first connection menu (V0.15.0, Android build 41) | Tested with synthetic TLS peers, Unity UI replay and isolated Windows startup. Physical menu and mode handoff still need verification. |
 | Windows AR Space | Reference Direct producer. Dev `v0.5-rc1-31_12_2026` includes Auto window handoff. |
 | `UdpWholePunchSdk` | Separate Go workspace. V0.15.0 builds `Native\Link` against its Go API for Windows x64 and Android ARM64. Synthetic traffic passed over Wi-Fi. Only the standalone SDK has been tested through a VPN shutdown. |
-| Remote coordinator | Reference HTTPS/WebSocket handler and executable, tested locally. No hosted instance, default endpoint or production service. |
+| Remote coordinator | Optional HTTPS polling service for discovery and setup. The older WebSocket provider remains independently configurable. |
 | Other producers and XR clients | Roadmap, not current compatibility claims. XREAL Beam Pro remains the only client target for now. |
 
 In particular, **Direct mode** means no SteamVR runtime is needed. **Tailscale
@@ -79,7 +79,7 @@ keyboard/mouse authorization. Windows has **Choose on Beam**, **Direct** and
 Use the combined Windows build for switching in place. The current menu offers
 one configured Direct app, not a general app catalog.
 
-Install both packages from the [V0.16.0 release](https://github.com/yossistarz/ALVR-Beam/releases/tag/V0.16.0).
+Install both packages from the [V0.16.1 release](https://github.com/yossistarz/ALVR-Beam/releases/tag/V0.16.1).
 See [connection instructions](../README.md#connect) and
 [`PcMenuServer.cs`](../Streamer/PcMenuServer.cs),
 [`BeamClient.Menu.cs`](../Beam/Assets/BeamClient.Menu.cs) and
@@ -185,9 +185,9 @@ coordinator can work without Tailscale if a usable peer path exists.
   its sessions. A replaced identity requires fresh LAN pairing.
 - The intended app settings are LAN, Tailscale and remote provider toggles,
   provider order, an optional coordinator URL **before connecting**, and
-  automatic path selection. The SDK can carry the PC's URL as a suggestion
-  during enrollment. Never silently enable an endpoint supplied by a peer.
-  No public service URL, API key or customer certificate is a product default.
+  automatic path selection. The Beam requests a suggestion after enrollment,
+  not during it. The PC dialog offers an editable URL. No remote lookup is
+  enabled by default, and the Beam never silently saves a peer's suggestion.
 - Do not equate a test-app pairing with production enrollment. Define the
   upgrade path for saved ALVR input pins, mode preferences and ALVR trust.
   Do not silently convert discovery, menu access or a transport pairing into
@@ -220,11 +220,14 @@ Keep the common client protocol, SDK and generic handler public and reusable.
 The current reference service has short-lived in-memory registrations and
 bounded setup forwarding. It sees routing metadata, not the inner TLS
 exchange or video. It is neither a trust authority nor a certificate escrow.
-Users can host their own service. Later, deploy a separate instance from a
-private deployment repository using the shared implementation. Azure is an
-option, not a required dependency. Choose hosting compatible with persistent
-WebSocket connections, then address service authentication, abuse limits,
-availability and TLS provisioning. Hosting and publication are not done.
+Users can host the [public polling handler](https://github.com/yossistarz/UdpWholePunchSdk/blob/v1.1.0/HTTP.md)
+on a single HTTPS server. Deployment settings belong in a separate private
+repository. No persistent WebSocket or storage account is required for HTTP.
+The Beam fetches suggestions via `beam.coordinator.get.v1` on a separate,
+paired LAN-only SDK request. A successful reply carries only the saved URL,
+not credentials, trust records or pairing codes. The Beam checks the selected
+URL's `/health` response natively before Save. It never uses a URL from an
+unauthenticated discovery announcement.
 
 ## Encrypted Direct network settings
 
@@ -243,8 +246,10 @@ Unity's `Application.persistentDataPath` on Android. Restart the companion
 and rescan on the Beam after editing. Set `Providers` in priority order.
 `{"Providers":["lan"],"STUN":[]}` disables external lookup. The defaults
 are `["lan","tailscale"]`, STUN `stun:stun.cloudflare.com:3478`, and
-`wlan0` for Android LAN discovery. To add a coordinator, include `"remote"`
-in `Providers` and set `Coordinator` to its HTTPS URL on both devices.
+`wlan0` for Android LAN discovery. For the legacy WebSocket service include
+`"remote"` in `Providers` and set `Coordinator` to its HTTPS endpoint.
+The GUI stores its separate HTTP provider choice in `coordinator.url.txt` on
+Windows and the `pc.httpCoordinator` preference on Beam, not in `direct-link.json`.
 Neither the identity directory nor the advertised name comes from this file.
 New enrollment still requires LAN. No automatic firewall configuration is
 performed.

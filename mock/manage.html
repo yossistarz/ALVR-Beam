@@ -6,9 +6,13 @@
   <title>ALVR Beam · Streamer &amp; paired devices</title>
   <link rel="stylesheet" href="../Beam/Assets/StreamingAssets/Panels/manage.css">
   <link rel="stylesheet" href="../Beam/Assets/StreamingAssets/Panels/computers.css">
+  <link rel="stylesheet" href="../Beam/Assets/StreamingAssets/Panels/coordinator.css">
+  <link rel="stylesheet" href="../Beam/Assets/StreamingAssets/Panels/suggestions.css">
+  <style>.lab { flex-wrap:wrap } .lab select { background:white; color:#292a33; border-color:#d8d9d6; min-height:32px }</style>
   <script src="../Beam/Assets/StreamingAssets/Panels/computers.js" defer></script>
   <script src="refresh.js" defer></script>
   <script src="../Beam/Assets/StreamingAssets/Panels/views.js" defer></script>
+  <script src="../Beam/Assets/StreamingAssets/Panels/coordinator.js" defer></script>
   <script src="manage.js" defer></script>
 </head>
 <body>
@@ -20,6 +24,18 @@
       <button data-view="phone">Beam Pro</button>
     </div>
     <button id="offline" aria-pressed="false">All offline</button>
+    <button id="coordinator-preview">Coordinator</button>
+    <button id="suggestions-preview">PC suggestions</button>
+    <select id="identity-preview" aria-label="Simulated PC verification">
+      <option value="verified">Verified PCs</option>
+      <option value="mismatch">Identity mismatch</option>
+      <option value="none">No paired PCs nearby</option>
+    </select>
+    <select id="health-preview" aria-label="Simulated health check">
+      <option value="ok">Compatible · v1</option>
+      <option value="version">Wrong API · v2</option>
+      <option value="offline">Unreachable</option>
+    </select>
     <button id="reset">Reset</button>
   </header>
   <main>

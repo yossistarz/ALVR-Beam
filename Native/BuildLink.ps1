@@ -2,11 +2,10 @@ param([string]$Output, [string]$Editor, [switch]$Test)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = Split-Path $PSScriptRoot
-$sdk = $env:BEAM_PUNCH_SDK
-if (!$sdk) { $sdk = Join-Path (Split-Path $root) 'UdpWholePunchSdk' }
-if (!(Test-Path "$sdk\go.mod")) {
-    if ($env:BEAM_PUNCH_SDK -or $Test) { throw 'Set BEAM_PUNCH_SDK to the UdpWholePunchSdk checkout.' }
-    Write-Warning 'No UdpWholePunchSdk checkout. Only legacy networking is available.'
+$sdk = & "$PSScriptRoot\ResolveLink.ps1"
+if (!(Get-Command go -ErrorAction SilentlyContinue) -and !(Test-Path "$sdk\.tools\go\bin\go.exe")) {
+    if ($Test -or $env:BEAM_PUNCH_SDK) { throw 'Install Go 1.27.5 to build Direct networking.' }
+    Write-Warning 'Go is not installed. Only legacy networking is available.'
     return
 }
 $sdk = (Resolve-Path $sdk).Path
@@ -45,7 +44,7 @@ try {
     go build -trimpath -buildmode=c-shared -o "$root\.deps\link-bin\$name" @src
     $notices = if ($Editor) { "$root\Beam\Assets\StreamingAssets" } else { $Output }
     $modules = go list -deps -f '{{with .Module}}{{if and (not .Main) (not .Replace)}}{{.Path}} {{.Version}}|{{.Dir}}{{end}}{{end}}' @src
-    $licenses = @("Go $(go env GOVERSION)", (Get-Content -Raw -LiteralPath "$(go env GOROOT)\LICENSE"))
+    $licenses = @('UdpWholePunchSdk', (Get-Content -Raw .\LICENSE), "Go $(go env GOVERSION)", (Get-Content -Raw -LiteralPath "$(go env GOROOT)\LICENSE"))
     foreach ($module in ($modules | Where-Object { $_ } | Sort-Object -Unique)) {
         $label,$folder = $module -split '\|',2
         $files = Get-ChildItem -LiteralPath $folder -File | Where-Object Name -Match '^(LICENSE|COPYING|NOTICE)(\..+)?$'

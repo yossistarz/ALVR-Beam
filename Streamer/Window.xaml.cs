@@ -248,6 +248,8 @@ public partial class StreamerWindow : Window
                 ? JsonSerializer.Deserialize<DirectLink.Settings>(File.ReadAllText(path), LinkJson)
                 : new DirectLink.Settings();
             if (settings == null) throw new JsonException();
+            coordinator = File.Exists(CoordinatorFile) ? File.ReadAllText(CoordinatorFile).Trim() : null;
+            settings.ApplyService(coordinator);
             settings.Name = Environment.MachineName;
             settings.Directory = Path.Combine(folder, "DirectLink");
             settings.SharedTailnet = host.ServerId != null && settings.Providers?.Any(p => p?.Trim() == "tailscale") == true;

@@ -69,7 +69,7 @@ namespace Avtl
         public bool Saved => Link?.LinkPaired == true || Standard?.Known == true;
         public bool Online => Standard is { Offline: false } || Link is { Offline: false };
         public bool Remote => Standard is { Offline: false } pc ? Discovery.IsTailAddress(pc.Address) :
-            Link?.Route is "tailscale" or "remote";
+            Link?.Route is "tailscale" or "remote" or "http";
         public bool SupportsLink => Link != null || Standard?.LinkTag is not (null or "-");
         public int Active => Standard?.ActiveMode ?? 0;
         public int DefaultMode => Active == PcMenuState.Steam || Remote && Link?.LinkPaired != true
