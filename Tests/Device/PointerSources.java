@@ -23,7 +23,9 @@ public final class PointerSources {
         timers.remove(0).run();
         air.down(10,20);
         air.ready();
-        air.hold(700);
+        air.hold();
+        if (!events.equals(List.of("-14:"+0x80008000,"-5:1","-5:0")))
+            throw new AssertionError("Long hold committed the right button before lift");
         air.aim(1,0,710);
         air.end(true,720);
         timers.remove(0).run();
@@ -33,7 +35,7 @@ public final class PointerSources {
         air.down(10,20);
         air.ready();
         air.move(40,21);
-        air.hold(1400);
+        air.hold();
         air.move(30,200);
         air.end(true,1500);
         air.down(0,0);
@@ -41,22 +43,31 @@ public final class PointerSources {
         air.end(true,1600);
         if (!events.equals(List.of("-4:-60","-4:20","-3:60")))
             throw new AssertionError("One finger must only scroll the chosen axis");
+        air.aim(.5f,.5f,1600);
         events.clear();
         air.down(0,0);
-        air.aim(1,0,1650);
+        air.aim(1,0,1800);
+        air.ready();
+        air.aim(1,0,1900);
         air.move(100,100);
-        air.hold(2250);
+        air.hold();
         air.aim(0,1,2300);
         air.end(true,2350);
-        if (!events.equals(List.of("-5:1","-14:"+0xffff0000,"-14:65535","-5:0")))
-            throw new AssertionError("Only Beam aim may move a held drag; down must precede movement");
+        if (!events.equals(List.of("-5:1","-14:"+0xffff0000,"-3:200","-14:65535","-5:0")))
+            throw new AssertionError("Held scroll must not drop or move the drag");
         events.clear();
         air.down(0,0);
+        air.aim(.5f,.5f,2600);
+        air.ready();
         air.aim(.5f,.5f,2690);
-        if (air.secondFinger()) throw new AssertionError("Drag became pinch");
+        if (!air.secondFinger() || !left.held()) throw new AssertionError("Second finger dropped the drag");
         air.end(false,2695);
-        if (!events.equals(List.of("-5:1","-14:"+0x80008000,"-5:0")))
-            throw new AssertionError("Drag cancellation did not release exactly once");
+        if (events.size()!=3 || !events.get(0).equals("-5:1") || !events.get(1).startsWith("-14:") ||
+            !events.get(2).equals("-5:0"))
+            throw new AssertionError("Drag cancellation did not release exactly once: "+events);
+        int center = Integer.parseInt(events.get(1).substring(4));
+        if (Math.abs((center >>> 16)-32768)>1 || Math.abs((center & 0xffff)-32768)>1)
+            throw new AssertionError("Drag did not return to center: "+events);
         events.clear();
         air.down(0,0);
         if (!air.secondFinger()) throw new AssertionError("Pinch was blocked");
@@ -98,10 +109,63 @@ public final class PointerSources {
                 ar.aim(.504f,.5f,2300);
                 if (!events.isEmpty()) throw new AssertionError("A small touch wobble started a drag");
                 ar.aim(.53f,.5f,2400);
-                ar.end(false,2410);
+                ar.ready();
+                ar.aim(.53f,.5f,2500);
+                ar.end(false,2510);
                 if (!events.equals(List.of("-5:1","-5:0")) || moves.size()!=1)
                     throw new AssertionError("Deliberate AR drag or release on loss failed");
             }
+        }
+    }
+
+    private static void checkAirTremor() {
+        for (int hz : new int[]{60,90,120}) {
+            List<Integer> buttons = new ArrayList<>();
+            List<Integer> rays = new ArrayList<>();
+            PadButton left = new PadButton(buttons::add,(r,ms) -> r.run());
+            PadButton right = new PadButton(v -> { throw new AssertionError("Unexpected right click"); },(r,ms) -> r.run());
+            AirMouse air = new AirMouse((c,v) -> rays.add(v),left,right,2,8,true,1);
+            air.point(.5f,.5f,75,0);
+            air.down(0,0);
+            for (int i=1; i*1000/hz<200; i++)
+                air.point(.53f,.5f,123,1000*i/hz);
+            if (!buttons.isEmpty() || rays.stream().anyMatch(v -> v!=75))
+                throw new AssertionError("Tap motion moved or grabbed the target");
+            air.end(true,200);
+            if (!buttons.equals(List.of(1,0))) throw new AssertionError("Shaky tap lost its click");
+            buttons.clear();
+            air.point(.5f,.5f,75,600);
+            air.down(0,0);
+            air.point(.53f,.5f,221,740);
+            if (!air.secondFinger() || !buttons.isEmpty()) throw new AssertionError("Wrist movement stole pinch");
+            air.end(true,900);
+            air.point(.5f,.5f,75,1300);
+            air.down(0,0);
+            air.ready();
+            air.point(.514f,.5f,143,1580);
+            air.point(.5f,.5f,75,1620);
+            air.point(.485f,.5f,49,1700);
+            if (!buttons.isEmpty()) throw new AssertionError("Brief shake committed a drag");
+            air.point(.484f,.5f,40,1780);
+            if (!buttons.equals(List.of(1))) throw new AssertionError("Sustained fine drag did not start");
+            air.end(true,1900);
+            if (!buttons.equals(List.of(1,0))) throw new AssertionError("Drag did not release");
+            buttons.clear();
+            air.point(.5f,.5f,75,2300);
+            air.down(0,0);
+            air.ready();
+            for (int i=1; i<=hz; i++) {
+                if (i*1000/hz >= 600) air.hold();
+                float wobble = .65f*(float)Math.sin(i * 8 * Math.PI * 2/hz);
+                air.point(.5f+wobble/160,.5f,123,2300+1000*i/hz);
+            }
+            if (!buttons.isEmpty()) throw new AssertionError("A stationary hold clicked before release");
+            for (int i=1; i<=hz/2; i++)
+                air.point(.5f+1.35f/160,.5f,456,3300+1000*i/hz);
+            if (!air.dragging() || !buttons.equals(List.of(1)))
+                throw new AssertionError("A slow grab after the right-click cue did not pick up the target");
+            air.end(true,3900);
+            if (!buttons.equals(List.of(1,0))) throw new AssertionError("Delayed title grab released incorrectly");
         }
     }
 
@@ -122,17 +186,32 @@ public final class PointerSources {
             throw new AssertionError("Tap must click at the original aim once");
         events.clear();
         air.down(0,0);
+        air.point(.65f,.5f,210,220);
+        events.clear();
+        air.ready();
         air.point(.65f,.5f,222,300);
         air.point(.7f,.5f,333,400);
         air.move(120,0);
+        for (int y=2; y<8; y+=2) air.move(120,y);
+        air.move(120,40);
+        if (!air.secondFinger() || !left.held()) throw new AssertionError("Adding a finger dropped the AR title");
+        PhoneInput.Sink heldSink = (code,value) -> events.add(code+":"+value);
+        PadGesture heldZoom = new PadGesture(heldSink,2,8,1,new PadModifiers(heldSink,heldSink,()->{}),true);
+        heldZoom.beginPinch(10,20,110,20);
+        heldZoom.move(1,20,119,20);
+        heldZoom.end();
+        air.resetScroll(119,20);
+        air.move(119,19);
+        air.move(119,0);
         air.end(true,500);
         if (!events.get(0).equals("-16:"+(75|Integer.MIN_VALUE)) ||
             !events.contains("-16:"+(333|Integer.MIN_VALUE)) || !events.get(events.size()-1).equals("-16:333") ||
-            events.stream().anyMatch(v -> !v.startsWith("-16:")) || ticks[0]!=1)
-            throw new AssertionError("Dragging sent a second pointer, haptic or scroll");
+            !events.stream().filter(v -> !v.startsWith("-16:")).toList().equals(List.of("-4:-240","-3:80","-18:120","-3:-40")) ||
+            events.subList(0,events.size()-1).stream().anyMatch(v -> v.startsWith("-16:") && !v.startsWith("-16:-")) || ticks[0]!=1)
+            throw new AssertionError("Drag, scroll, pinch or last lift did not preserve the grip: "+events);
         events.clear();
         air.down(0,0);
-        air.hold(1200);
+        air.hold();
         air.end(true,1300);
         timers.remove(0).run();
         if (!events.equals(List.of("-6:1","-6:0")) || ticks[0]!=2)
@@ -183,6 +262,8 @@ public final class PointerSources {
                 Math.abs((step>>>16)-(previous>>>16)-3277)>1 || (short)step!=(short)previous)
                 throw new AssertionError("Regrip lost cursor offset or speed");
             air.down(0,0);
+            air.aim(.59f,.5f,1450);
+            air.ready();
             air.aim(.59f,.5f,1550);
             air.pause(true);
             air.pause(true);
@@ -506,6 +587,7 @@ public final class PointerSources {
             throw new AssertionError("Remote startup selection did not respect available modes");
         checkTwoFingers();
         checkAirMouse();
+        checkAirTremor();
         checkAirRegrip();
         checkBeamMouse();
         checkPadModifiers();

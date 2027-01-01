@@ -85,6 +85,7 @@ namespace Avtl
 
         void Awake()
         {
+            Application.runInBackground = true;
             neckStrength = SavedNeckStrength();
             prediction.Select((HeadPredictionMode)Mathf.Clamp(PlayerPrefs.GetInt("headPrediction",3),0,4));
             prediction.SetLimit(PlayerPrefs.GetInt("headLeadMs",0));
@@ -680,7 +681,8 @@ namespace Avtl
 
         void Update()
         {
-            if (handoff.EndSession(Time.realtimeSinceStartupAsDouble, GlassesOnly))
+            bool glassesOnly = GlassesOnly;
+            if (handoff.EndSession(Time.realtimeSinceStartupAsDouble, glassesOnly))
             {
                 StopForPause();
                 return;
@@ -697,7 +699,7 @@ namespace Avtl
             if (live)
             {
                 var calibration = input.Calibration;
-                bool backgroundOnly = GlassesOnly || handoff.Paused;
+                bool backgroundOnly = glassesOnly || handoff.Paused;
                 phone.SetBackground(backgroundOnly);
                 ReportWear();
                 if (backgroundOnly) alvr.SetMicrophone(0);
@@ -712,7 +714,7 @@ namespace Avtl
                 request |= selectedWarp == WarpMode.Focus;
 #endif
                 alvr.RequestDepth(request,selectedWarp == WarpMode.XrealPlane);
-                if (quickOpen && !GlassesOnly) UpdateGlasses();
+                if (quickOpen && !backgroundOnly) UpdateGlasses();
                 if (calibration != input.Calibration) Refresh();
             }
             if (mode == Tracking.None && Time.realtimeSinceStartup - lastTracked > 3)
@@ -766,8 +768,8 @@ namespace Avtl
                 warp);
         }
 
-        static bool GlassesOnly => XREALMultiResumeMediator.Singleton != null &&
-            XREALMultiResumeMediator.Singleton.IsMultiResumeBackground;
+        bool GlassesOnly => (live && phone != null && phone.IsFloating) ||
+            (XREALMultiResumeMediator.Singleton != null && XREALMultiResumeMediator.Singleton.IsMultiResumeBackground);
 
         void OnApplicationFocus(bool focused)
         {

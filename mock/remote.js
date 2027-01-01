@@ -606,6 +606,7 @@ function cancelGesture() {
 function drag() {
   clearHold();
   gesture='drag';
+  start.held=true;
   const folder=$('.air-card');
   if(folder){
     const area=$('#desktop').getBoundingClientRect();
@@ -613,15 +614,17 @@ function drag() {
       Math.abs(cursor[1]-card[1])*area.height/100 <= folder.offsetHeight/2;
     folder.classList.toggle('dragging',draggingCard);
   }
-  indicate('Dragging · Lift to drop');
+  indicate('Dragging · Swipe or pinch');
   feedback('Left button held');
 }
 function aim(x,y) {
   const pointer=$('#cursor');
   if(!pointer)return;
   const next=[clamp(x),clamp(y)];
-  if(usingAir() && fingers.size===1 && ['tap','ready'].includes(gesture) &&
-      Math.hypot(next[0]-start.aim[0],next[1]-start.aim[1])>1.5)drag();
+  if(usingAir() && fingers.size) {
+    if((gesture==='ready' || gesture==='right') && Math.hypot(next[0]-start.aim[0],next[1]-start.aim[1])>1.5)drag();
+    if(!start.held)return;
+  }
   if(draggingCard && $('.air-card')){
     card=card.map((v,i)=>Math.max(13,Math.min(i?74:87,v+next[i]-cursor[i])));
     $('.air-card').style.left=card[0]+'%';
@@ -643,12 +646,19 @@ function scrollPad(dx,dy) {
 }
 $('#remote').onpointerdown = e => {
   const pad = e.target.closest('.touch');
-  if (!pad || e.button!==0 || gesture==='right') return;
+  if (!pad || e.button!==0) return;
   mouseMenu(false);
   pad.setPointerCapture(e.pointerId);
   fingers.set(e.pointerId, [e.clientX,e.clientY]);
   if(fingers.size>1) {
     clearHold();
+    if(start.held && fingers.size===2) {
+      initialSpan=span();
+      start.zoom=zoom;
+      gesture='two';
+      return;
+    }
+    start.held=false;
     draggingCard=false;
     $('.air-card')?.classList.remove('dragging');
     if(profileActive() && fingers.size===3 && gesture==='two' && multi && !multi.moved) {
@@ -670,8 +680,7 @@ $('#remote').onpointerdown = e => {
   readyTimer=setTimeout(()=>{gesture='ready';indicate('Aim the Beam to drag');},250);
   rightTimer=setTimeout(()=>{
     gesture='right';
-    indicate('Right click');
-    shortcut('Right click');
+    indicate('Lift for right click · Aim to drag');
   },600);
 };
 $('#remote').onpointermove = e => {
@@ -680,7 +689,7 @@ $('#remote').onpointermove = e => {
   const dx = e.clientX-prior[0], dy = e.clientY-prior[1];
   if (!dx && !dy) return;
   fingers.set(e.pointerId,[e.clientX,e.clientY]);
-  if(['cancel','right','lifting'].includes(gesture))return;
+  if(['cancel','lifting'].includes(gesture))return;
   if(multi) {
     const [ox,oy]=multi.origins.get(e.pointerId);
     if(Math.hypot(e.clientX-ox,e.clientY-oy)>10)multi.moved=true;
@@ -704,12 +713,16 @@ $('#remote').onpointermove = e => {
     return aim(cursor[0]+dx*.36,cursor[1]+dy*.48);
   }
   const x=e.clientX-start.x, y=e.clientY-start.y;
-  if(gesture==='ready' || gesture==='tap'){
+  if(gesture==='ready' || gesture==='tap' || gesture==='right'){
     if(Math.hypot(x,y)<8)return;
     clearHold();
     gesture='scroll';
   }
   if(gesture==='scroll')scrollPad(x,y);
+  if(gesture==='drag' && (start.scrolling || Math.hypot(x,y)>=8)) {
+    start.scrolling=true;
+    scrollPad(dx,dy);
+  }
 };
 $('#remote').onpointerup = e => {
   if(!fingers.has(e.pointerId))return;
@@ -729,8 +742,16 @@ $('#remote').onpointerup = e => {
     return;
   }
   if(!fingers.delete(e.pointerId))return;
+  if(start.held && fingers.size===1) {
+    [start.x,start.y]=fingers.values().next().value;
+    start.scrolling=false;
+    gesture='drag';
+    indicate('Dragging · Swipe or pinch');
+    return;
+  }
   if(fingers.size){gesture='cancel';return;}
   if(gesture==='tap' || gesture==='ready')shortcut('Left click');
+  else if(gesture==='right')shortcut('Right click');
   else if(gesture==='drag')shortcut('Dropped');
   else releaseTemporary();
   cancelGesture();

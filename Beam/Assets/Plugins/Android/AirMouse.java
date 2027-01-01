@@ -2,7 +2,7 @@ package com.avtl.beam;
 
 // Only aim samples may move the cursor. Touch owns a gesture until the last lift.
 final class AirMouse {
-    private enum State { IDLE, TAP, SCROLL, DRAG, RIGHT, MULTI, CANCEL }
+    private enum State { IDLE, TAP, SCROLL, DRAG, MULTI, CANCEL }
     private State state = State.IDLE;
     private final PhoneInput.Sink sink;
     private final PadButton left, right;
@@ -13,12 +13,15 @@ final class AirMouse {
     private int ray = -1;
     private boolean rayDown;
     private long dragStarted;
+    private boolean dragReady, rightOnLift;
+    private long movingSince;
+    private float pressX, pressY, motionX, motionY;
     Runnable click = () -> {};
     private float offsetX, offsetY;
     private boolean paused, rebase;
     private long previous;
-    private float x, y, fingerX, fingerY, remainder;
-    private boolean horizontal;
+    private float x, y, fingerX, fingerY, remainder, crossTravel;
+    private boolean horizontal, dragScroll;
     boolean tracked;
     String status = "";
 
@@ -38,7 +41,7 @@ final class AirMouse {
         if (ray == -1) ray = sample;
         aim(nextX,nextY,now);
         // Keep the original pixel through a short tap or a stationary hold.
-        if (state == State.DRAG && now-dragStarted >= 35 ||
+        if (state == State.DRAG && now-dragStarted >= 80 ||
             state == State.IDLE && !left.pending() && !right.pending()) ray = sample;
         sink.send(-16,ray | (rayDown ? Integer.MIN_VALUE : 0));
     }
@@ -94,10 +97,10 @@ final class AirMouse {
         float dx = filteredX-x, dy = filteredY-y;
         double degrees = Math.hypot(dx*160,dy*90);
         if (state == State.TAP) {
-            if (degrees <= 1.4 || !left.press(now)) return;
+            if (!intentionalDrag(now) || !left.press(now)) return;
             dragStarted = now;
             state = State.DRAG;
-            status = "Dragging · Lift to drop";
+            status = "Dragging · Swipe or pinch";
         }
         if ((state != State.IDLE && state != State.DRAG) || left.pending() || right.pending()) {
             if (relative) {
@@ -160,32 +163,64 @@ final class AirMouse {
     void down(float px, float py) {
         left.finishTap();
         right.finishTap();
-        fingerX = px;
-        fingerY = py;
-        remainder = 0;
+        resetScroll(px,py);
+        pressX = filteredX;
+        pressY = filteredY;
+        movingSince = -1;
+        dragReady = rightOnLift = false;
         state = State.TAP;
     }
 
     void ready() {
-        if (state == State.TAP) status = "Aim the Beam to drag";
+        if (state != State.TAP) return;
+        dragReady = true;
+        status = "Aim the Beam to drag";
     }
 
-    void hold(long now) {
+    private boolean intentionalDrag(long now) {
+        float dx = (filteredX-pressX)*160, dy = (filteredY-pressY)*90;
+        double angle = Math.hypot(dx,dy);
+        if (angle < 1.0) {
+            movingSince = -1;
+            return false;
+        }
+        // A quick tap or the first finger of a pinch takes priority. Reject
+        // brief excursions and direction reversals even after the hold delay.
+        if (movingSince < 0 || dx*motionX+dy*motionY <= 0) {
+            movingSince = now;
+            motionX = dx;
+            motionY = dy;
+        }
+        return dragReady && now-movingSince >= 80;
+    }
+
+    void hold() {
         if (state != State.TAP) return;
-        state = State.RIGHT;
-        right.tap(now);
-        click.run();
-        status = "Right click";
+        // Keep the original aim available for a slow grab even after the
+        // right-click cue. Only a stationary lift commits the right button.
+        rightOnLift = true;
+        status = "Lift for right click · Aim to drag";
     }
 
     void move(float px, float py) {
         float dx = px-fingerX, dy = py-fingerY;
-        if (state == State.TAP) {
+        if (state == State.TAP || (dragging() && !dragScroll)) {
             if (Math.hypot(dx,dy) < slop) return;
             horizontal = Math.abs(dx) > Math.abs(dy);
-            state = State.SCROLL;
+            if (dragging()) dragScroll = true;
+            else state = State.SCROLL;
         }
-        if (state != State.SCROLL) return;
+        if (state != State.SCROLL && !dragging()) return;
+        if (dragging()) {
+            float along = horizontal ? dx : dy, across = horizontal ? dy : dx;
+            crossTravel = Math.abs(across) > Math.abs(along)*2 ? crossTravel + across : 0;
+            if (Math.abs(crossTravel) >= slop) {
+                horizontal = !horizontal;
+                if (horizontal) dx = crossTravel;
+                else dy = crossTravel;
+                remainder = crossTravel = 0;
+            }
+        }
         remainder += (horizontal ? -dx : dy)*4/density;
         fingerX = px;
         fingerY = py;
@@ -197,11 +232,21 @@ final class AirMouse {
     }
 
     boolean secondFinger() {
+        if (dragging()) return true;
         boolean pinch = state == State.TAP || state == State.SCROLL || state == State.MULTI;
-        if (state == State.DRAG) left.cancel();
         state = pinch ? State.MULTI : State.CANCEL;
         status = "";
         return pinch;
+    }
+
+    boolean dragging() { return state == State.DRAG; }
+
+    void resetScroll(float px, float py) {
+        fingerX = px;
+        fingerY = py;
+        dragScroll = false;
+        remainder = crossTravel = 0;
+        if (dragging()) status = "Dragging · Swipe or pinch";
     }
 
     void end(boolean released, long now) {
@@ -209,7 +254,7 @@ final class AirMouse {
             left.cancel();
             right.cancel();
         } else if (state == State.TAP) {
-            left.tap(now);
+            (rightOnLift ? right : left).tap(now);
             click.run();
         }
         else if (state == State.DRAG) left.release(now);

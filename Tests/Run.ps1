@@ -58,7 +58,7 @@ if ($WindowsArProject) {
     $suite = @('WALK01_','WALK02_','WALK03_','WALK04_','WALK05_','WALK06_','WALK07_',
         'RegionChromeScenarios.BAR38_','RegionChromeScenarios.BAR39_',
         'RegionChromeScenarios.BAR40_','RegionChromeScenarios.BAR41_','BAR48_','BAR49_','BAR50_',
-        'BAR51_','RES16_','RES17_','RES18_','FOC07_','FOC08_','FOC09_','FOC10_','TaskbarScenarios.BAR01_',
+        'BAR51_','BAR52_','WHEEL06_','RES16_','RES17_','RES18_','RES19_','FOC07_','FOC08_','FOC09_','FOC10_','TaskbarScenarios.BAR01_',
         'TaskbarScenarios.BAR05_','TaskbarScenarios.BAR06_')
     $results = Join-Path $ar ('TestResults\E2E\Walking-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
     & "$ar\Tools\Run-E2E.ps1" -Scenario $suite -OutputDirectory $results

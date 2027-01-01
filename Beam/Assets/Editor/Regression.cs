@@ -24,6 +24,20 @@ namespace Avtl
             var initial = new Pose(new Vector3(.2f,1.6f,-.6f),Quaternion.Euler(-7,16,0));
             var hand = new HandAim();
             var airAim = new BeamInput.AirAim();
+            foreach (int hz in new[] {60,90,120})
+            {
+                airAim.Reset(grip);
+                for (int i=1; i<=hz; i++)
+                {
+                    float wobble = .65f * Mathf.Sin(i * 8f * Mathf.PI * 2 / hz);
+                    var stable = airAim.Stabilize(Quaternion.Euler(0,wobble,0)*grip,1f/hz);
+                    Require(Quaternion.Angle(grip,stable) < .1f,"Direct ray moved under resting tremor");
+                }
+                var turn = Quaternion.Euler(0,12,0)*grip;
+                var previousAim = grip;
+                for (int i=0; i<hz*.15f; i++) previousAim = airAim.Stabilize(turn,1f/hz);
+                Require(Quaternion.Angle(turn,previousAim) < .35f,"Direct stabilization resisted a deliberate turn");
+            }
             airAim.Reset(grip);
             var previous = airAim.Sample(grip);
             float beamError = 0, airError = 0, handError = 0;
@@ -106,8 +120,10 @@ namespace Avtl
                 Require(edges.Count == 2 && edges[1] == 0, "Tap did not release exactly once");
                 controls.Touch(true);
                 panel.SetBackground(true);
-                Require(!controls.Pressed(1), "A Beam press survived phone backgrounding");
+                Require(!controls.Pressed(1) && controls.DesktopMode && controls.RightAim == null,
+                    "A Beam press or pointer survived phone backgrounding");
                 panel.SetBackground(false);
+                Require(!controls.DesktopMode && !controls.Pressed(1), "Expanding the phone did not restore idle Beam input");
                 using var file = new StreamWriter("../Build/DeviceTests/rays.txt");
                 foreach (bool low in new[] {false, true})
                 foreach (var point in new[] {Vector2.zero, new Vector2(.23f, -.1f), new Vector2(-.21f, .14f),

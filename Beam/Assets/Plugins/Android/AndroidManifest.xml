@@ -8,6 +8,8 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <application>
         <meta-data android:name="unityplayer.SkipPermissionsDialog" android:value="true" />
+        <activity android:name="ai.nreal.activitylife.UnityPlayerActivity"
+                  android:supportsPictureInPicture="true" />
         <activity android:name="com.unity3d.player.UnityPlayerActivity"
                   android:theme="@style/UnityThemeSelector" android:exported="true">
             <meta-data android:name="unityplayer.UnityActivity" android:value="true" />

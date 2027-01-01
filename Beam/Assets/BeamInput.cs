@@ -356,15 +356,33 @@ namespace Avtl
 
         public sealed class AirAim
         {
-            Quaternion yawBase, grip;
-            float previousYaw, totalYaw;
+            Quaternion yawBase, grip, filtered, steady;
+            float previousYaw, totalYaw, recentMotion;
 
             public void Reset(Quaternion current)
             {
+                filtered = steady = current;
                 var heading = Heading(current);
                 yawBase = Quaternion.Inverse(heading);
                 grip = Quaternion.Inverse(current) * heading;
-                previousYaw = totalYaw = 0;
+                previousYaw = totalYaw = recentMotion = 0;
+            }
+
+            public Quaternion Stabilize(Quaternion current, float seconds)
+            {
+                // Smooth the device, not the view-relative ray: turning the head
+                // must not move a stationary pointer with it.
+                var gap = Quaternion.Angle(filtered,current);
+                recentMotion = Mathf.Max(Mathf.InverseLerp(.75f,2.5f,gap),recentMotion - seconds * 8);
+                float tau = Mathf.Lerp(.13f,.009f,Mathf.SmoothStep(0,1,recentMotion));
+                filtered = Quaternion.Slerp(filtered,current,1-Mathf.Exp(-seconds/tau));
+                float travel = Quaternion.Angle(steady,filtered);
+                // A quiet grip stays parked. As movement becomes deliberate,
+                // shrink the dead zone so the cursor catches up with the aim.
+                float jitter = Mathf.Lerp(.24f,.035f,Mathf.Max(recentMotion,Mathf.InverseLerp(.24f,1.1f,travel)));
+                if (travel > jitter)
+                    steady = Quaternion.Slerp(steady,filtered,1-jitter/travel);
+                return steady;
             }
 
             public Vector2 Sample(Quaternion current)

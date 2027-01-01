@@ -18,6 +18,7 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.SystemClock;
 import android.os.BatteryManager;
 import android.provider.Settings;
@@ -420,6 +421,7 @@ final class RemotePanel extends LinearLayout {
     }
 
     void drawPage() {
+        pc.floatOnHome(page.equals("remote") && settings.getBoolean("floatOnHome",false));
         airSession = 0;
         closeMouseMenu();
         battery = null;
@@ -672,7 +674,9 @@ final class RemotePanel extends LinearLayout {
         microphoneButton = button(list,"Mic off",62,6,this::toggleMicrophone);
         microphone(microphoneState);
         boolean glasses = Settings.canDrawOverlays(activity), win = accessibility();
-        row(list,"Keep glasses on","Display over other apps",glasses ? "On" : "Set up",glasses,() -> permission("glasses"));
+        boolean autoFloat = pc.supportsFloating() && Build.VERSION.SDK_INT >= 31 && settings.getBoolean("floatOnHome",false);
+        row(list,"Keep glasses on",pc.supportsFloating() ? "Floating icon or XREAL" : "Display over other apps",
+            autoFloat ? "Home" : glasses ? "On" : "Set up",glasses || autoFloat,() -> permission("glasses"));
         row(list,"Win & Alt shortcuts","Accessibility",win ? "On" : "Set up",win,() -> permission("access"));
         if (!first) {
             text(list,"GLASSES",12,GRAY,-1,22);
@@ -862,6 +866,22 @@ final class RemotePanel extends LinearLayout {
         boolean win = page.equals("access"), bt = page.equals("bluetooth");
         title(bt ? "Bluetooth devices" : win ? "Win & Alt shortcuts" : "Keep glasses on");
         LinearLayout list = scroll();
+        if (!bt && !win && pc.supportsFloating()) {
+            text(list,"FLOATING ICON",12,GRAY,-1,18);
+            text(list,"Keep the remote in a small picture-in-picture window while using other apps. Expand the icon to return. PC input and microphone pause.",15,WHITE,-1,8);
+            button(list,"Float now",50,10,() -> {
+                go("remote");
+                pc.floatNow();
+            });
+            if (Build.VERSION.SDK_INT >= 31) {
+                boolean auto = settings.getBoolean("floatOnHome",false);
+                row(list,"Float on Home","While the remote is open",auto ? "On" : "Off",auto,() -> {
+                    settings.edit().putBoolean("floatOnHome",!auto).apply();
+                    drawPage();
+                });
+            }
+            text(list,"XREAL GLASSES-ONLY MODE",12,GRAY,-1,22);
+        }
         String message = bt ? "Put the keyboard or mouse in pairing mode. In Bluetooth settings, choose Pair new device, then select it. Return here when done."
             : win ? "Choose ALVR Beam - Win & Alt shortcuts in Android Accessibility. This allows the service to observe key events. Win, Alt+Tab, Alt+Shift+Tab and Alt+Esc go to your PC only while the paired stream is in focus. It does not read the screen or save keystrokes."
             : "Allow display over other apps, then use Keep streaming in glasses to minimize on supported XREAL devices. PC input and microphone pause when you leave.";

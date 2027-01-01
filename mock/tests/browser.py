@@ -463,6 +463,13 @@ class Preview(unittest.TestCase):
         x0=cursor.bounding_box()["x"]
         box=pad.bounding_box()
         x,y=box["x"]+70,box["y"]+70
+        self.page.mouse.move(x,y)
+        self.page.mouse.down()
+        self.page.clock.run_for(120)
+        self.page.keyboard.press("ArrowRight")
+        self.assertEqual(cursor.bounding_box()["x"],x0)
+        self.page.mouse.up()
+        expect(notice).to_have_text("Left click")
         for dx,dy,expected in [(0,-35,"Scroll down"),(55,0,"Scroll left")]:
             self.page.mouse.move(x,y)
             self.page.mouse.down()
@@ -473,7 +480,7 @@ class Preview(unittest.TestCase):
             self.assertEqual(cursor.bounding_box()["x"],x0)
         self.page.mouse.down()
         self.page.clock.run_for(620)
-        expect(notice).to_have_text("Right click")
+        expect(remote.locator(".gesture-status")).to_contain_text("Lift for right click")
         self.page.mouse.up()
         expect(notice).to_have_text("Right click")
         start=folder.bounding_box()["x"]
@@ -491,6 +498,10 @@ class Preview(unittest.TestCase):
         self.assertGreater(folder.bounding_box()["x"],start)
         dragged=folder.bounding_box()["x"]
         self.page.mouse.move(x+120,y)
+        expect(notice).to_have_text("Scroll left")
+        self.page.mouse.move(x+120,y+55)
+        expect(notice).to_have_text("Scroll up")
+        expect(folder).to_have_class("air-card dragging")
         self.assertEqual(folder.bounding_box()["x"],dragged)
         self.page.mouse.up()
         expect(notice).to_have_text("Dropped")
@@ -592,6 +603,30 @@ class Preview(unittest.TestCase):
         expect(log).to_contain_text("Armed · Window groups")
         self.page.evaluate("window.dispatchEvent(new Event('blur'))")
         expect(self.page.locator(".app-keys [aria-pressed=true]")).to_have_count(0)
+
+    def test_air_mouse_drag_keeps_the_same_finger_through_zoom(self):
+        self.page.clock.install()
+        self.page.goto((Path(__file__).resolve().parents[1] / "remote.html").as_uri()+"#air")
+        pad = self.page.locator(".touch")
+        pad.evaluate("""pad=>{
+            pad.setPointerCapture=()=>{};
+            window.touch=(name,id,x,y)=>pad.dispatchEvent(new PointerEvent('pointer'+name,{
+                pointerType:'touch',pointerId:id,clientX:x,clientY:y,bubbles:true}));
+            touch('down',1,100,100);
+        }""")
+        self.page.clock.run_for(260)
+        self.page.keyboard.press("ArrowRight")
+        card = self.page.locator(".air-card")
+        expect(card).to_have_class("air-card dragging")
+        self.page.evaluate("touch('move',1,100,130)")
+        expect(self.page.locator("output")).to_have_text("Scroll up")
+        self.page.evaluate("touch('down',2,200,130); touch('move',2,220,130); touch('up',2,220,130)")
+        expect(self.page.locator("output")).to_have_text("Zoom 144%")
+        self.page.evaluate("touch('move',1,130,130)")
+        expect(self.page.locator("output")).to_have_text("Scroll left")
+        expect(card).to_have_class("air-card dragging")
+        self.page.evaluate("touch('up',1,130,130)")
+        expect(self.page.locator("output")).to_have_text("Dropped")
 
     def test_air_mouse_pinch_and_cancel_do_not_click(self):
         self.page.goto((Path(__file__).resolve().parents[1] / "remote.html").as_uri()+"#air")

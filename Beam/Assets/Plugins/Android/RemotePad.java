@@ -15,6 +15,7 @@ final class RemotePad extends View {
     private final int slop;
     private final BeamStick stick;
     private final PadGesture gesture;
+    private final PadGesture heldPinch;
     private final AirMouse air;
     private final boolean rayMode;
     private final Runnable feedback;
@@ -41,6 +42,8 @@ final class RemotePad extends View {
         stick = new BeamStick(slop,72*scale);
         modifiers = new PadModifiers(pc::sendPadKey,this::mouseButton,updateModifiers);
         gesture = new PadGesture(pc::send,scale,slop,zoomGain,wheelZoom ? modifiers : null,wheelZoom && pc.raySupported());
+        // AR title scaling uses wheel increments, not an OS touchpad gesture.
+        heldPinch = rayMode && !wheelZoom ? new PadGesture(pc::send,scale,slop,zoomGain,modifiers,true) : gesture;
         left = new PadButton(value -> modifiers.button(-5,value),pc::postDelayed);
         right = new PadButton(value -> modifiers.button(-6,value),pc::postDelayed);
         air = airMode ? new AirMouse(pc::send,left,right,scale,slop,relativeAir,airSpeed) : null;
@@ -153,7 +156,7 @@ final class RemotePad extends View {
 
     private void startDrag() {
         if (air != null) {
-            air.hold(SystemClock.uptimeMillis());
+            air.hold();
             invalidate();
             return;
         }
@@ -233,6 +236,7 @@ final class RemotePad extends View {
         removeCallbacks(hold);
         if (air != null) air.end(released,SystemClock.uptimeMillis());
         gesture.end();
+        if (heldPinch != gesture) heldPinch.end();
         if (mode == 0) {
             BeamStick.Gesture result = stick.end();
             if (result == BeamStick.Gesture.TRIGGER) pc.action("up");
@@ -277,9 +281,9 @@ final class RemotePad extends View {
                 removeCallbacks(hold);
                 removeCallbacks(ready);
                 multiple = true;
-                if (air.secondFinger() && e.getPointerCount() == 2)
-                    gesture.beginPinch(e.getX(0),e.getY(0),e.getX(1),e.getY(1));
-                else gesture.end();
+                if (e.getPointerCount() != 2) { finish(false); break; }
+                if (air.secondFinger())
+                    (air.dragging() ? heldPinch : gesture).beginPinch(e.getX(0),e.getY(0),e.getX(1),e.getY(1));
                 break;
             case MotionEvent.ACTION_MOVE:
                 if (!isPressed()) break;
@@ -289,12 +293,20 @@ final class RemotePad extends View {
                     if (scrollReady) air.move(x,y);
                 }
                 else if (e.getPointerCount() == 2) {
-                    gesture.move(e.getX(0),e.getY(0),e.getX(1),e.getY(1));
-                    if (gesture.zoomPercent() != 0) air.status = "Zoom "+gesture.zoomPercent()+"%";
+                    PadGesture pinch = air.dragging() ? heldPinch : gesture;
+                    pinch.move(e.getX(0),e.getY(0),e.getX(1),e.getY(1));
+                    if (pinch.zoomPercent() != 0) air.status = "Zoom "+pinch.zoomPercent()+"%";
                 }
                 break;
             case MotionEvent.ACTION_POINTER_UP:
-                gesture.end();
+                if ((e.getFlags() & MotionEvent.FLAG_CANCELED) != 0) { finish(false); break; }
+                if (air.dragging() && e.getPointerCount() == 2) {
+                    heldPinch.end();
+                    int remaining = 1 - e.getActionIndex();
+                    air.resetScroll(e.getX(remaining),e.getY(remaining));
+                    multiple = false;
+                    scrollReady = true;
+                } else gesture.end();
                 break;
             case MotionEvent.ACTION_UP:
                 if (!isPressed()) break;

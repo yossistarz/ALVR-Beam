@@ -1,17 +1,24 @@
 package com.avtl.beam;
 
 import android.app.Activity;
+import android.app.PictureInPictureParams;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.hardware.input.InputManager;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
+import android.os.Build;
 import android.os.SystemClock;
 import android.util.AtomicFile;
 import android.util.Log;
+import android.util.Rational;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.Toast;
 
 import java.io.DataOutputStream;
 import java.io.File;
@@ -60,7 +67,11 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     private volatile String status = "Pair PC input";
     private volatile Link link;
     private volatile boolean enabled = true;
-    private boolean background;
+    private boolean background, unityBackground;
+    private volatile boolean floating, autoFloat;
+    private final boolean supportsFloat;
+    private ImageView returnIcon;
+    private final Runnable syncFloat = this::syncFloating;
     private volatile boolean resetRequired;
     private final ResumePolicy resume = new ResumePolicy();
     private final Runnable retry = this::resumePaired;
@@ -76,6 +87,8 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
                        boolean hands, boolean supported, boolean muted, int height, int overlay, int warp, int targets) {
         super(activity);
         this.activity = activity;
+        supportsFloat = activity.getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+            && activity.getClass().getName().equals("ai.nreal.activitylife.UnityPlayerActivity");
         back = new PanelBack(activity);
         this.host = host;
         this.serverId = serverId;
@@ -105,6 +118,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
             activity.addContentView(current, new ViewGroup.LayoutParams(-1, -1));
             current.panel.startInput();
             current.panel.drawPage();
+            current.syncFloating();
             current.requestApplyInsets();
             current.post(current.retry);
         });
@@ -230,7 +244,83 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
 
     public static boolean canBackground() {
         PcControls view = current;
-        return view != null && android.provider.Settings.canDrawOverlays(view.activity);
+        return view != null && (view.floating || view.autoFloat || android.provider.Settings.canDrawOverlays(view.activity));
+    }
+
+    public static boolean isFloating() {
+        PcControls view = current;
+        return view != null && view.floating;
+    }
+
+    boolean supportsFloating() { return supportsFloat; }
+
+    private PictureInPictureParams floatParams(boolean automatic) {
+        PictureInPictureParams.Builder params = new PictureInPictureParams.Builder()
+            .setAspectRatio(new Rational(1,1));
+        if (Build.VERSION.SDK_INT >= 31) params.setAutoEnterEnabled(automatic);
+        return params.build();
+    }
+
+    void floatOnHome(boolean enable) {
+        if (!supportsFloat || Build.VERSION.SDK_INT < 31 || enable == autoFloat) return;
+        try {
+            activity.setPictureInPictureParams(floatParams(enable));
+            autoFloat = enable;
+        } catch (IllegalStateException | IllegalArgumentException | SecurityException unavailable) {
+            autoFloat = false;
+        }
+    }
+
+    void floatNow() {
+        if (!supportsFloat || current != this || !hasWindowFocus() || floating) return;
+        boolean entered = false;
+        setFloating(true);
+        try {
+            entered = activity.enterPictureInPictureMode(floatParams(autoFloat));
+        } catch (IllegalStateException | IllegalArgumentException | SecurityException unavailable) {
+            // The user or device may restrict PiP despite advertising the feature.
+        }
+        if (!entered) {
+            setFloating(false);
+            Toast.makeText(activity,"Allow Picture-in-picture for ALVR Beam in Android Settings.",Toast.LENGTH_LONG).show();
+        } else postDelayed(syncFloat,500);
+    }
+
+    private void syncFloating() {
+        if (current == this && supportsFloat)
+            setFloating(activity.isInPictureInPictureMode() && getWindowVisibility() == VISIBLE);
+    }
+
+    private void setFloating(boolean active) {
+        if (floating == active) return;
+        floating = active;
+        if (active) {
+            panel.dismissKeyboard();
+            panel.setVisibility(INVISIBLE);
+            if (returnIcon == null) {
+                returnIcon = new ImageView(activity);
+                returnIcon.setBackgroundColor(0xff14151b);
+                returnIcon.setImageDrawable(activity.getApplicationInfo().loadIcon(activity.getPackageManager()));
+                returnIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                returnIcon.setContentDescription("ALVR Beam · Expand to return");
+                addView(returnIcon,new LayoutParams(-1,-1));
+            }
+            returnIcon.setVisibility(VISIBLE);
+        } else {
+            returnIcon.setVisibility(GONE);
+            panel.setVisibility(VISIBLE);
+        }
+        syncBackground();
+    }
+
+    @Override protected void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        post(syncFloat);
+    }
+
+    @Override protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        if (current == this) post(syncFloat);
     }
 
     public static void background(boolean active) {
@@ -238,17 +328,25 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
         if (view == null) return;
         view.activity.runOnUiThread(() -> {
             if (view != current) return;
-            view.background = active;
-            if (active) {
-                view.selectedMic = 0;
-                view.panel.cancelPad();
-                view.actions.clear();
-                view.stopLink("PC input: Paused");
-            } else {
-                view.restartResume();
-                view.panel.drawPage();
-            }
+            view.unityBackground = active;
+            view.syncBackground();
         });
+    }
+
+    private void syncBackground() {
+        boolean active = unityBackground || floating;
+        if (background == active) return;
+        background = active;
+        if (active) {
+            selectedMic = 0;
+            stick = 0;
+            panel.cancelPad();
+            actions.clear();
+            stopLink("PC input: Paused");
+        } else {
+            restartResume();
+            panel.drawPage();
+        }
     }
 
     String status() { return status; }
@@ -322,6 +420,8 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     }
 
     private void detach() {
+        removeCallbacks(syncFloat);
+        floatOnHome(false);
         panel.dismissKeyboard();
         stopLink("PC input: Off");
         back.set(null);
@@ -415,6 +515,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
+        syncFloating();
         cancelResume();
         if (focused) {
             post(retry);

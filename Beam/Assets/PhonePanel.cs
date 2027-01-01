@@ -51,7 +51,7 @@ namespace Avtl
         readonly Action<DiscoveredPc> connect;
         readonly OverlayState visibility;
         DiscoveredPc selected;
-        bool searching, manual, running, live, muted, privacy, glassesOnly;
+        bool searching, manual, running, live, muted, privacy, glassesOnly, wasDesktopMode;
         string address, client, status, error, entered = "";
         Text tracking;
 #if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
@@ -234,6 +234,18 @@ namespace Avtl
             }
         }
 
+        public bool IsFloating
+        {
+            get
+            {
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+                return pc != null && pc.CallStatic<bool>("isFloating");
+#else
+                return false;
+#endif
+            }
+        }
+
         public void SetBackground(bool active)
         {
             if (glassesOnly == active) return;
@@ -242,9 +254,12 @@ namespace Avtl
             {
                 fastUntil = onsetUntil = 0;
                 input.EndCalibration();
-                if (!input.Hands) input.Release();
+                wasDesktopMode = input.DesktopMode;
+                input.ReadPad(-1);
             }
+            else if (!wasDesktopMode) input.ReadPad(0);
 #if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+            airTracked = false;
             pc?.CallStatic("background",active);
 #endif
         }
@@ -310,7 +325,8 @@ namespace Avtl
                     }
                     airTracked = true;
                     var aim = airAim.Sample(direction);
-                    pc.CallStatic("aim",pad,aim.x,aim.y,input.AirRay(direction,headRotation));
+                    var steady = airAim.Stabilize(direction,Time.unscaledDeltaTime);
+                    pc.CallStatic("aim",pad,aim.x,aim.y,input.AirRay(steady,headRotation));
                 }
                 else if (airTracked || pad != airSession)
                 {

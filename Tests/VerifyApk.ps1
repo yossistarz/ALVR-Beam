@@ -26,6 +26,10 @@ if ($manifest -notmatch 'unityplayer\.SkipPermissionsDialog[^\r\n]*\r?\n[^\r\n]*
 if (!$manifest.Contains('nreal_sdk') -or !$manifest.Contains('1|XrealLight|2|XrealAir')) {
     throw 'XREAL runtime metadata missing'
 }
+$hostActivity = ($manifest -split 'E: activity \(' | Where-Object { $_.Contains('ai.nreal.activitylife.UnityPlayerActivity') })
+if (!$hostActivity -or $hostActivity -notmatch 'android:supportsPictureInPicture[^\r\n]*0xffffffff') {
+    throw 'Picture-in-picture must be enabled on the XREAL Unity activity'
+}
 foreach ($tag in 'nr_features','multiResume','ai.nreal.activitylife.UnityPlayerActivity',
                  'com.avtl.beam.WinKeyService','android.permission.BIND_ACCESSIBILITY_SERVICE',
                  'android.accessibilityservice.AccessibilityService') {
