@@ -101,6 +101,17 @@ namespace AlvrBeam
 
         long lastTurn, turnGeneration, turnTime;
 
+        public bool TryReadAirRay(out int sample)
+        {
+            sample = 0;
+            if (view == IntPtr.Zero || !Streaming || !Direct || generation == 0 ||
+                Marshal.ReadInt64(view,16) != generation) return false;
+            long record = Marshal.ReadInt64(view,2264);
+            if (record == 0 || unchecked((uint)GetTickCount64() - (uint)(record >> 32)) > 250) return false;
+            sample = unchecked((int)record);
+            return true;
+        }
+
         // Opt in only while a Direct producer owns a focused pointing surface.
         // X is right and Y is down, in degrees since the previous read.
         public Vector2 ReadAirTurn(bool focused)

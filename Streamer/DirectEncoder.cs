@@ -255,9 +255,16 @@ internal sealed class DirectEncoder : IDisposable
         };
     }
 
-    internal static bool Probe(string executable,DirectGpu gpu,int width,int height,int fps,int mbps)
+    internal static string ArmBackend(string requested,Func<bool> hardwareAvailable)
     {
-        var (device,filter,codec) = Options(gpu.Codec,gpu.Index);
+        // A profile carried over from an NVIDIA PC must not select an x64 plug-in.
+        if (requested is "h264_mf" or "libx264") return requested;
+        return hardwareAvailable() ? "h264_mf" : "libx264";
+    }
+
+    internal static bool Probe(string executable,DirectGpu? gpu,int width,int height,int fps,int mbps)
+    {
+        var (device,filter,codec) = Options(gpu?.Codec ?? "h264_mf",gpu?.Index ?? -1);
         using var probe = Process.Start(new ProcessStartInfo(executable,
             $"-nostdin -loglevel error {device} -f lavfi -i color=s={width}x{height}:r={fps} " +
             $"-frames:v 3 -vf {filter} -c:v {codec} -bf 0 -b:v {mbps}M -bsf:v h264_metadata=aud=insert -f null -") {

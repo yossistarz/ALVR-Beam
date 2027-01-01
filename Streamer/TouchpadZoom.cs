@@ -56,6 +56,7 @@ internal sealed class TouchpadZoom(Action<string> notice)
             }
             lastScale = 0;
             wheelAnchor = 10000;
+            fallback = false;
             return 0;
         }
         if (!fallback)

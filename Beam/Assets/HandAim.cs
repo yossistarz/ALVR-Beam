@@ -4,7 +4,7 @@ namespace Avtl
 {
     public enum HandMethod { Native, Ergonomic, HeadAssisted }
 
-    // One history per hand and method, all in the same recentered Unity space.
+    // Filter motion relative to the wearer; publish the ray in recentered Unity space.
     public sealed class AimHistory
     {
         readonly Pose[] recent = new Pose[16];
@@ -12,7 +12,7 @@ namespace Avtl
         int count, next;
         double lastTime;
         bool closed, holding;
-        Pose pressPose;
+        Pose pressPose, filtered;
         public bool Valid { get; private set; }
         public Pose Ray { get; private set; }
         public float Jitter { get; private set; }
@@ -56,8 +56,12 @@ namespace Avtl
             return PinchShift <= 6 && Vector3.Distance(start / weight,current.position) < .05f ? previous : current;
         }
 
-        public void Step(Pose sample, bool pinching, double now)
+        public void Step(Pose sample, bool pinching, double now) => Step(sample,pinching,now,Pose.identity);
+
+        public void Step(Pose sample, bool pinching, double now, Pose head)
         {
+            var inverse = Quaternion.Inverse(head.rotation);
+            sample = new Pose(inverse*(sample.position-head.position),inverse*sample.rotation);
             float dt = (float)(now - lastTime);
             if (dt < 0 || dt > .15f) Clear();
             lastTime = now;
@@ -65,7 +69,7 @@ namespace Avtl
             {
                 pressPose = sample;
                 holding = true;
-                Ray = BeforePinch(sample, now);
+                filtered = BeforePinch(sample, now);
             }
             else
             {
@@ -76,14 +80,14 @@ namespace Avtl
                     var direction = Forward(sample);
                     if (Valid)
                     {
-                        var previous = Forward(Ray);
+                        var previous = Forward(filtered);
                         float motion = Mathf.Max(Vector3.Angle(previous,direction) / 5f,
-                            Vector3.Distance(Ray.position,sample.position) / .04f);
+                            Vector3.Distance(filtered.position,sample.position) / .04f);
                         float blend = Mathf.Lerp(1 - Mathf.Exp(-dt / (pinching ? .030f : .015f)),1,motion);
                         direction = Vector3.Lerp(previous,direction,blend);
-                        sample.position = Vector3.Lerp(Ray.position,sample.position,blend);
+                        sample.position = Vector3.Lerp(filtered.position,sample.position,blend);
                     }
-                    Ray = new Pose(sample.position, Quaternion.LookRotation(direction));
+                    filtered = new Pose(sample.position, Quaternion.LookRotation(direction));
                 }
             }
             if (!pinching)
@@ -95,6 +99,7 @@ namespace Avtl
                 count = Mathf.Min(count + 1,recent.Length);
             }
             closed = pinching;
+            Ray = new Pose(head.position + head.rotation*filtered.position,head.rotation*filtered.rotation);
             Valid = true;
         }
     }
@@ -137,7 +142,8 @@ namespace Avtl
             Pose? native, bool pinch, double now)
         {
             Pinched = pinch;
-            if (native.HasValue) Rays[0].Step(native.Value,pinch,now);
+            var reference = new Pose(head,rotation);
+            if (native.HasValue) Rays[0].Step(native.Value,pinch,now,reference);
             else Rays[0].Clear();
             var yaw = Quaternion.Euler(0,rotation.eulerAngles.y,0);
             var shoulder = head + yaw * new Vector3(side == 0 ? -.16f : .16f,-.23f,-.04f);
@@ -148,8 +154,8 @@ namespace Avtl
             // An estimated shoulder supplies broad movement; the wrist fine-tunes it.
             var ergonomic = Vector3.Slerp(arm.normalized,hand.normalized,.35f);
             var assisted = Vector3.Slerp(ergonomic,rotation * Vector3.forward,.45f);
-            Rays[1].Step(new Pose(knuckles,Quaternion.LookRotation(ergonomic)),pinch,now);
-            Rays[2].Step(new Pose(knuckles,Quaternion.LookRotation(assisted)),pinch,now);
+            Rays[1].Step(new Pose(knuckles,Quaternion.LookRotation(ergonomic)),pinch,now,reference);
+            Rays[2].Step(new Pose(knuckles,Quaternion.LookRotation(assisted)),pinch,now,reference);
         }
     }
 }

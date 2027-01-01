@@ -1,4 +1,4 @@
-param([string]$Output = "$PSScriptRoot\..\.deps\direct")
+param([string]$Output = "$PSScriptRoot\..\.deps\direct", [ValidateSet('x64','arm64')][string]$Architecture='x64')
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = Split-Path $PSScriptRoot
@@ -35,10 +35,25 @@ Push-Location $work
 try {
     New-Item -ItemType Directory -Force .\alvr\dashboard\src\bin | Out-Null
     Copy-Item "$PSScriptRoot\direct_dashboard.rs" .\alvr\dashboard\src\bin\beam_dashboard.rs
-    cargo build --locked --release --quiet -p alvr_server_core --lib -j 5
-    cargo build --locked --release --quiet -p alvr_dashboard --bin beam_dashboard -j 5
-    Copy-Item .\target\release\alvr_server_core.dll "$Output\beam_server_core.dll"
-    Copy-Item .\target\release\beam_dashboard.exe "$Output\Beam Dashboard.exe"
+    $targetArgs = @()
+    $release = '.\target\release'
+    if ($Architecture -eq 'arm64') {
+        $targetArgs = @('--target','aarch64-pc-windows-gnullvm')
+        $release = '.\target\aarch64-pc-windows-gnullvm\release'
+        $env:CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER = 'aarch64-w64-mingw32-clang'
+        $env:CC_aarch64_pc_windows_gnullvm = 'aarch64-w64-mingw32-clang'
+        $env:AR_aarch64_pc_windows_gnullvm = 'aarch64-w64-mingw32-ar'
+    }
+    cargo build --locked --release --quiet -p alvr_server_core --lib -j 5 @targetArgs
+    cargo build --locked --release --quiet -p alvr_dashboard --bin beam_dashboard -j 5 @targetArgs
+    Copy-Item "$release\alvr_server_core.dll" "$Output\beam_server_core.dll"
+    Copy-Item "$release\beam_dashboard.exe" "$Output\Beam Dashboard.exe"
+    if ($Architecture -eq 'arm64') {
+        $llvm = Split-Path (Split-Path (Get-Command aarch64-w64-mingw32-clang.exe).Source)
+        Copy-Item "$llvm\aarch64-w64-mingw32\bin\libunwind.dll" $Output
+        Copy-Item "$llvm\LICENSE.TXT" "$Output\LLVM-LICENSE.txt"
+        & "$llvm\bin\llvm-strip.exe" --strip-debug "$Output\beam_server_core.dll" "$Output\Beam Dashboard.exe"
+    }
 } finally { Pop-Location }
-& "$PSScriptRoot\BuildNvenc.ps1" -Output $Output
-& "$PSScriptRoot\BuildAudio.ps1" -Output $Output
+if ($Architecture -eq 'x64') { & "$PSScriptRoot\BuildNvenc.ps1" -Output $Output }
+& "$PSScriptRoot\BuildAudio.ps1" -Output $Output -Architecture $Architecture

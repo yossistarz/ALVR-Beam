@@ -126,7 +126,7 @@ main {
 .air-pad .gesture-status { display:none; text-align:center; font-size:19px; font-weight:600; letter-spacing:-.025em; color:#ff9775 }
 .air-pad:has(.gesture-status:not(:empty)) .pad-instructions { display:none }
 .air-pad .gesture-status:not(:empty) { display:block }
-.clicks .center-air { color:#ff926c; gap:8px }
+.clicks .center-air { color:#ff926c; gap:8px; touch-action:none }
 .center-air svg { width:18px; height:18px }
 .clicks { gap:0; border-top:1px solid var(--line) }
 .clicks button { flex:1; padding:19px 0; border-radius:0 }

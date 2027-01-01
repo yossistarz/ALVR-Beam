@@ -1,10 +1,10 @@
-param([string]$Output, [string]$Editor, [switch]$Test)
+param([string]$Output, [string]$Editor, [switch]$Test, [ValidateSet('x64','arm64')][string]$Architecture='x64')
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = Split-Path $PSScriptRoot
 $sdk = & "$PSScriptRoot\ResolveLink.ps1"
 if (!(Get-Command go -ErrorAction SilentlyContinue) -and !(Test-Path "$sdk\.tools\go\bin\go.exe")) {
-    if ($Test -or $env:BEAM_PUNCH_SDK) { throw 'Install Go 1.27.5 to build Direct networking.' }
+    if ($Test -or $env:BEAM_PUNCH_SDK -or $Architecture -eq 'arm64') { throw 'Install Go 1.27.5 to build Direct networking.' }
     Write-Warning 'Go is not installed. Only legacy networking is available.'
     return
 }
@@ -29,9 +29,13 @@ try {
     } else {
         $env:GOOS = 'windows'
         $env:GOARCH = 'amd64'
-        if (Test-Path '.\.tools\llvm\bin\clang.exe') {
-            $env:PATH = "$sdk\.tools\llvm\bin;$env:PATH"
-            $env:CC = 'clang'
+        if (Test-Path '.\.tools\llvm\bin\clang.exe') { $env:PATH = "$sdk\.tools\llvm\bin;$env:PATH" }
+        if ($Architecture -eq 'arm64') {
+            $env:GOARCH = 'arm64'
+            $env:CC = 'aarch64-w64-mingw32-clang'
+        } elseif (Test-Path '.\.tools\llvm\bin\clang.exe') { $env:CC = 'clang' }
+        elseif (!$env:CC -and (Get-Command x86_64-w64-mingw32-clang.exe -ErrorAction SilentlyContinue)) {
+            $env:CC = 'x86_64-w64-mingw32-clang'
         }
         $name = 'beam_link.dll'
     }

@@ -3,16 +3,35 @@
 #include <audioclient.h>
 #include <audioclientactivationparams.h>
 #include <wrl.h>
+#include <algorithm>
 #include <array>
+#include <new>
 
 using namespace Microsoft::WRL;
 
 namespace {
-class Activation final : public RuntimeClass<RuntimeClassFlags<ClassicCom>,
-                                               IActivateAudioInterfaceCompletionHandler, FtmBase> {
+// LLVM-MinGW supplies ComPtr but not WRL RuntimeClass. This callback is agile:
+// it owns only a kernel event, including after a timed-out activation.
+class Activation final : public IActivateAudioInterfaceCompletionHandler, public IAgileObject {
+    LONG references = 1;
 public:
     HANDLE ready = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     ~Activation() { if (ready) CloseHandle(ready); }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **out) override {
+        if (!out) return E_POINTER;
+        if (iid == __uuidof(IUnknown) || iid == __uuidof(IActivateAudioInterfaceCompletionHandler))
+            *out = static_cast<IActivateAudioInterfaceCompletionHandler *>(this);
+        else if (iid == __uuidof(IAgileObject)) *out = static_cast<IAgileObject *>(this);
+        else { *out = nullptr; return E_NOINTERFACE; }
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&references); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG count = InterlockedDecrement(&references);
+        if (!count) delete this;
+        return count;
+    }
     HRESULT STDMETHODCALLTYPE ActivateCompleted(IActivateAudioInterfaceAsyncOperation *) override {
         SetEvent(ready);
         return S_OK;
@@ -21,7 +40,8 @@ public:
 
 // With a microphone return, exclude the companion's VB-CABLE playback as well.
 HRESULT activate(IAudioClient **client, DWORD excluded) {
-    auto receiver = Make<Activation>();
+    ComPtr<Activation> receiver;
+    receiver.Attach(new (std::nothrow) Activation());
     if (!receiver || !receiver->ready) return E_OUTOFMEMORY;
     AUDIOCLIENT_ACTIVATION_PARAMS params{};
     params.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
@@ -80,7 +100,7 @@ int capture(HANDLE pipe, HANDLE wake, DWORD excluded) {
             bool ok = true;
             if (flags & AUDCLNT_BUFFERFLAGS_SILENT) {
                 while (bytes && ok) {
-                    DWORD chunk = min(bytes, static_cast<DWORD>(silence.size()));
+                    DWORD chunk = (std::min)(bytes, static_cast<DWORD>(silence.size()));
                     ok = send(pipe, silence.data(), chunk);
                     bytes -= chunk;
                 }

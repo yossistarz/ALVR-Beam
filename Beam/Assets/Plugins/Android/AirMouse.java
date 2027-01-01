@@ -10,6 +10,12 @@ final class AirMouse {
     private final boolean relative;
     private final float speed;
     private float filteredX, filteredY;
+    private int ray = -1;
+    private boolean rayDown;
+    private long dragStarted;
+    Runnable click = () -> {};
+    private float offsetX, offsetY;
+    private boolean paused, rebase;
     private long previous;
     private float x, y, fingerX, fingerY, remainder;
     private boolean horizontal;
@@ -27,13 +33,55 @@ final class AirMouse {
         this.speed = speed;
     }
 
+    void point(float nextX, float nextY, int sample, long now) {
+        if (paused) return;
+        if (ray == -1) ray = sample;
+        aim(nextX,nextY,now);
+        // Keep the original pixel through a short tap or a stationary hold.
+        if (state == State.DRAG && now-dragStarted >= 35 ||
+            state == State.IDLE && !left.pending() && !right.pending()) ray = sample;
+        sink.send(-16,ray | (rayDown ? Integer.MIN_VALUE : 0));
+    }
+
+    void button(int code, int value) {
+        if (code == -5 && ray != -1) {
+            rayDown = value != 0;
+            sink.send(-16,ray | (rayDown ? Integer.MIN_VALUE : 0));
+        } else sink.send(code,value);
+    }
+
+    void lost() {
+        if (ray != -1) sink.send(-17,0);
+        ray = -1;
+        tracked = rayDown = false;
+        offsetX = offsetY = 0;
+        rebase = false;
+    }
+
     void aim(float nextX, float nextY, long now) {
+        if (paused) return;
+        if (rebase) {
+            offsetX = x-nextX;
+            offsetY = y-nextY;
+            previous = now;
+            filteredX = x;
+            filteredY = y;
+            rebase = false;
+            tracked = true;
+            return;
+        }
+        nextX += offsetX;
+        nextY += offsetY;
+        if (!relative) {
+            nextX = Math.max(0,Math.min(1,nextX));
+            nextY = Math.max(0,Math.min(1,nextY));
+        }
         if (!tracked) {
             tracked = true;
             previous = now;
             filteredX = x = nextX;
             filteredY = y = nextY;
-            if (!relative) absolute();
+            if (!relative && ray == -1) absolute();
             return;
         }
         // Filter hand tremor more than deliberate sweeps, independently of frame rate.
@@ -47,6 +95,7 @@ final class AirMouse {
         double degrees = Math.hypot(dx*160,dy*90);
         if (state == State.TAP) {
             if (degrees <= 1.4 || !left.press(now)) return;
+            dragStarted = now;
             state = State.DRAG;
             status = "Dragging · Lift to drop";
         }
@@ -58,12 +107,22 @@ final class AirMouse {
             return;
         }
         if (degrees * Math.max(1,speed) < .10) return;
+        if (ray != -1) {
+            x = filteredX;
+            y = filteredY;
+            return;
+        }
         if (relative) {
             // A captured AR mouse returns to its anchor after every event.
             // Only send the change in aim, retaining sub-count motion.
             // Protocol 6 measures turns, not pixels. The focused surface owns
             // the projection. A 1/96 degree step is 1/8 of a legacy mouse count.
             int mx = Math.round(dx*160*96*speed), my = Math.round(dy*90*96*speed);
+            if (Math.abs(mx)>32767 || Math.abs(my)>32767) {
+                x = filteredX;
+                y = filteredY;
+                return;
+            }
             if (mx == 0 && my == 0) return;
             x += mx/(160*96*speed);
             y += my/(90*96*speed);
@@ -73,6 +132,18 @@ final class AirMouse {
             y = filteredY;
             absolute();
         }
+    }
+
+    boolean paused() { return paused; }
+
+    void pause(boolean value) {
+        if (paused == value) return;
+        paused = value;
+        if (value) {
+            end(false,0);
+            rebase = tracked;
+        }
+        status = value ? "Paused · Adjust your grip" : "";
     }
 
     private int axis(float position) {
@@ -103,6 +174,7 @@ final class AirMouse {
         if (state != State.TAP) return;
         state = State.RIGHT;
         right.tap(now);
+        click.run();
         status = "Right click";
     }
 
@@ -125,7 +197,7 @@ final class AirMouse {
     }
 
     boolean secondFinger() {
-        boolean pinch = state == State.TAP || state == State.SCROLL;
+        boolean pinch = state == State.TAP || state == State.SCROLL || state == State.MULTI;
         if (state == State.DRAG) left.cancel();
         state = pinch ? State.MULTI : State.CANCEL;
         status = "";
@@ -136,7 +208,10 @@ final class AirMouse {
         if (!released) {
             left.cancel();
             right.cancel();
-        } else if (state == State.TAP) left.tap(now);
+        } else if (state == State.TAP) {
+            left.tap(now);
+            click.run();
+        }
         else if (state == State.DRAG) left.release(now);
         state = State.IDLE;
         status = "";

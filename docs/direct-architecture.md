@@ -106,7 +106,14 @@ automatically capture an arbitrary unmodified game or window.
   `0x10` (3DoF), `0x20` (6DoF without position) or `0x60` (measured 6DoF) in
   the existing frame mask. Older clients without this record report unknown.
   This works without pairing PC input and does not change the camera pose.
-- Optional Air mouse calibration: the active Direct producer calls
+- Direct input protocol 7 carries an Air mouse ray in authenticated input
+  record `-16`. The two low 15-bit fields encode signed view-relative pitch
+  and yaw in 1/64 degrees; bits 30 and 31 indicate the low tip and left button.
+  The SDK reads the latest sample and uptime together at header offset 2264.
+  It expires after 250 ms and is cleared by `-17`, disconnect, or a new
+  session. No PC mouse actions travel on the tracking UDP channel. Fine zoom
+  uses `-18` to keep Ctrl and wheel together on Windows.
+- Previous Air mouse calibration (protocol 6): the active Direct producer calls
   `ReadAirTurn(focused)` on the main thread. Protocol 6 of the **paired TLS
   input connection** sends signed X/Y turns (right/down, 1/96 degree) as
   record `-15`. The local header stores the producer's session generation at

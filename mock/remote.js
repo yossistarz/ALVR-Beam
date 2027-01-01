@@ -43,7 +43,7 @@ const options = {
   targets: ['Target visibility','Show','Hide'],
   warp: ['Stabilization','Rotation','2 m','Off','Depth','XREAL plane']
 };
-let session, screen, sheet, mode, pairing, pendingMode, prefs, text, dashboard, cursor, noticeTimer;
+let session, screen, sheet, mode, pairing, pendingMode, prefs, text, cursor, noticeTimer;
 let air=false, batteryIndex=0;
 let direct=false;
 const profileActive=()=>direct && air && mode==='pad' && prefs.input && directProfile.enabled;
@@ -88,7 +88,8 @@ function reset(firstRun) {
   for (const key of Object.keys(options)) prefs[key] = preference(key);
   mode = 'pointer';
   text = '';
-  dashboard = false;
+  try { prefs.haptics=localStorage.getItem('avtl.preview.haptics')!=='off'; }
+  catch { prefs.haptics=true; }
   cursor = [65, 62];
   render();
 }
@@ -115,8 +116,8 @@ function choose(next) {
     return;
   }
   pendingMode = null;
+  if(next==='pad' && air && mode!=='pad')cursor=[50,50];
   mode = next;
-  dashboard = false;
 }
 
 function connect() {
@@ -142,6 +143,7 @@ function settings() {
       ${storageWarning ? '<p>Browser storage is unavailable. Changes may not survive a reload.</p>' : ''}
       <h3>PC control</h3>
       <div class="group">
+        ${setup?'':row('haptics','phone','Haptic feedback','Center and mouse clicks',prefs.haptics?'On':'Off',prefs.haptics)}
         ${row(prefs.paired ? 'input' : 'pair','pc','Keyboard & mouse','Send input to GAMING-PC',inputState,prefs.input)}
         ${row('bluetooth','bt','Bluetooth devices', prefs.keyboard || prefs.mouse ?
           [prefs.keyboard && 'Keyboard',prefs.mouse && 'Mouse'].filter(Boolean).join(' + ')+' connected' : 'Or use the phone controls', 'Manage')}
@@ -241,8 +243,6 @@ function controller() {
     ${surface()}
     ${mode === 'pointer' ? btn('centerBeam','Center Beam','center-beam') : ''}
     <div class="quick">${btn('center',icon('focus')+'Recenter View')}
-      ${['pad','keyboard'].includes(mode) ? '<button disabled>VR paused</button>' :
-        btn('steam',icon('steam')+'SteamVR',dashboard ? 'selected' : '')}
       ${btn('sound',prefs.muted ? icon('mute')+'Speaker off' : icon('sound')+'Speaker on',prefs.muted?'':'audio-on')}
       ${btn('mic',prefs.mic ? icon('mic')+'Mic on' : icon('micOff')+'Mic off',prefs.mic?'audio-on':'')}</div>
   </div>`;
@@ -303,8 +303,6 @@ function windows() {
       <h2>${pending ? 'Trust this Beam Pro?' : 'Ready to stream'}</h2>
       <p>${pending ? 'XREAL Beam Pro · 192.168.1.63' : 'Select GAMING-PC on your Beam Pro.'}</p>
       ${pending ? `<div>${btn('cancel','Decline','ghost')}${action('trust','Trust & connect')}</div>` : ''}</div>`;
-  } else if (dashboard) {
-    contents = `<div class="approval">${icon('steam')}<h2>SteamVR dashboard</h2>${btn('steam','Back to desktop','ghost')}</div>`;
   } else if (mode === 'keyboard') {
     contents = `<div class="searchbox">${icon('search')}<span id="query" dir="auto"></span></div>`;
   } else if (usingAir()) {
@@ -477,7 +475,6 @@ document.addEventListener('click', event => {
     case 'simulate': return appGesture(value);
     case 'mouseMenu': return mouseMenu($('#mouse-options').hidden);
     case 'mouseType': air=value==='air'; choose('pad'); break;
-    case 'centerAir': aim(50,50); return feedback('Air mouse centered');
     case 'battery':
       batteryIndex=(batteryIndex+1)%batteries.length;
       $('.charge-level').outerHTML=battery();
@@ -518,13 +515,17 @@ document.addEventListener('click', event => {
       sheet = '';
       break;
     case 'disconnect':
-      session.end(); screen = 'connect'; sheet = ''; text = ''; mode = 'pointer'; dashboard = false;
+      session.end(); screen = 'connect'; sheet = ''; text = ''; mode = 'pointer';
       break;
+    case 'haptics':
+      prefs.haptics=!prefs.haptics;
+      try {localStorage.setItem('avtl.preview.haptics',prefs.haptics?'on':'off');}catch{storageWarning=true;}
+      break;
+    case 'centerAir': cancelGesture(); aim(50,50); return feedback('Air mouse centered');
     case 'centerBeam': cursor = [50,50]; message = 'Beam centered'; break;
     case 'center': if(!usingAir())cursor = [50,50]; message = 'View recentered'; break;
     case 'sound': prefs.muted = !prefs.muted; message = prefs.muted ? 'Audio muted' : 'Audio on'; break;
     case 'mic': prefs.mic=!prefs.mic; message=prefs.mic?'Microphone on':'Microphone off'; break;
-    case 'steam': dashboard = !dashboard; break;
     case 'tap': return feedback(mode === 'hands' ? 'Pinch detected' : 'Left click');
     case 'click': return shortcut('Left click');
     case 'right': return shortcut('Right click');
@@ -735,7 +736,9 @@ $('#remote').onpointerup = e => {
   cancelGesture();
 };
 $('#remote').onpointercancel = cancelGesture;
-$('#remote').onlostpointercapture = e=>{if(fingers.has(e.pointerId))cancelGesture();};
+$('#remote').onlostpointercapture = e=>{
+  if(fingers.has(e.pointerId))cancelGesture();
+};
 $('#remote').oncontextmenu=e=>{if(e.target.closest('.touch'))e.preventDefault();};
 reset(location.hash === '#setup');
 if(location.hash==='#direct')openDirect();

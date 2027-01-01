@@ -352,10 +352,18 @@ internal sealed class DirectServer(BeamExchange exchange, string? ffmpeg, string
             Send(stamp,DirectFrameClock.MarkWaiting(bytes),idr,config);
         DirectNvenc? opened = null;
         DirectGpu? adapter = null;
-        int choice = adapterChoice();
+        bool arm = RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
+        int choice = arm ? 0 : adapterChoice();
         var settings = DirectEncoderSettings.Load(encoderFile);
         // Explicit DXGI selections take precedence over unpinned FFmpeg backends.
         string backend = choice != 0 ? "auto" : encoder == "auto" ? settings.Backend : encoder;
+        if (arm && ffmpeg != null)
+        {
+            backend = DirectEncoder.ArmBackend(backend,
+                () => DirectEncoder.Probe(ffmpeg,null,width*2,height,hz,mbps));
+            if (backend == "libx264" && encoder == "auto" && settings.Backend != "libx264")
+                notice("Hardware H.264 unavailable at this resolution and refresh rate. Using CPU encoding.");
+        }
         if (backend is "auto" or "native")
         {
             try

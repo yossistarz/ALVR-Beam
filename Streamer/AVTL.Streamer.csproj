@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <Product>ALVR Beam Streamer</Product>
-    <Version>0.16.2</Version>
+    <Version>0.16.3</Version>
     <ApplicationIcon>Beam.ico</ApplicationIcon>
     <AssemblyTitle>ALVR Beam Streamer</AssemblyTitle>
     <Description>ALVR Beam Streamer</Description>
@@ -10,18 +10,22 @@
     <UseWPF>true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
+    <PlatformTarget Condition="'$(RuntimeIdentifier)' == 'win-x64'">x64</PlatformTarget>
+    <PlatformTarget Condition="'$(RuntimeIdentifier)' == 'win-arm64'">ARM64</PlatformTarget>
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="Beam.ico" />
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" GeneratePathProperty="true" />
+    <None Include="$(PkgMicrosoft_Web_WebView2)\LICENSE.txt" Link="WebView2-LICENSE.txt" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(PkgMicrosoft_Web_WebView2)\NOTICE.txt" Link="WebView2-NOTICE.txt" CopyToPublishDirectory="PreserveNewest" />
     <EmbeddedResource Include="..\Beam\Assets\StreamingAssets\Panels\*.css;..\Beam\Assets\StreamingAssets\Panels\*.js;..\Beam\Assets\StreamingAssets\Panels\*.html"
                       LogicalName="Panels.%(Filename)%(Extension)" />
     <Compile Include="..\Beam\Assets\DeviceBook.cs" Link="DeviceBook.cs" />
     <Compile Include="..\Beam\Assets\Session.cs" Link="Session.cs" />
     <Compile Include="..\Beam\Assets\DirectLink.cs" Link="DirectLink.cs" />
     <Compile Include="$(IntermediateOutputPath)openvr_api.g.cs" />
-    <None Include="..\upstream\alvr\openvr\bin\win64\openvr_api.dll" Link="openvr_api.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Condition="'$(RuntimeIdentifier)' == 'win-x64'" Include="..\upstream\alvr\openvr\bin\win64\openvr_api.dll" Link="openvr_api.dll" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\upstream\alvr\openvr\LICENSE" Link="OpenVR-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\upstream\alvr\LICENSE" Link="ALVR-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\LICENSE;..\CREDITS.md" CopyToOutputDirectory="PreserveNewest" />

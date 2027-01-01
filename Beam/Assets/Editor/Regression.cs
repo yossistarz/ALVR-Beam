@@ -17,8 +17,52 @@ namespace Avtl
             if (!ok) throw new InvalidOperationException("AVTL regression: " + reason);
         }
 
+        static void CheckWalkingPointers()
+        {
+            var input = new BeamInput((side,value) => {});
+            var grip = Quaternion.Euler(31,56,17);
+            var initial = new Pose(new Vector3(.2f,1.6f,-.6f),Quaternion.Euler(-7,16,0));
+            var hand = new HandAim();
+            var airAim = new BeamInput.AirAim();
+            airAim.Reset(grip);
+            var previous = airAim.Sample(grip);
+            float beamError = 0, airError = 0, handError = 0;
+            for (int i=0; i<=210; i++)
+            {
+                var yaw = Quaternion.Euler(0,i,0);
+                var head = new Pose(initial.position + new Vector3(.004f*i,.02f*Mathf.Sin(i*.16f),-.014f*i),
+                    yaw*initial.rotation);
+                var device = yaw*grip;
+                input.ReplayPointer(device,i/90f,head);
+                beamError = Mathf.Max(beamError,Vector3.Angle(input.BeamRay.forward,head.forward));
+                int raySample = input.AirRay(device,head.rotation);
+                Require(raySample == (1 << 30),"Air mouse must stay centered like the lowered Beam during a turn");
+                var air = airAim.Sample(device);
+                if (i>0) airError = Mathf.Max(airError,Vector2.Distance(
+                    Vector2.Scale(air-previous,new Vector2(160,90)),Vector2.right));
+                previous = air;
+                var tip = new Pose(head.position+head.rotation*new Vector3(.18f,-.12f,.48f),head.rotation);
+                hand.Sample(1,head.position,head.rotation,tip.position-tip.forward*.1f,
+                    tip.position,tip,i>=15,i/90d);
+                var ray = hand.Corrected(head.rotation);
+                handError = Mathf.Max(handError,Vector3.Distance(ray.position+ray.forward*2,tip.position+tip.forward*2));
+            }
+            Debug.Log($"Walking replay: Beam {beamError:F3} deg, Air step {airError:F3} deg, hand {handError:F4} m");
+            input.CenterPointer();
+            input.LowPointer = false;
+            Require(input.AirRay(grip,initial.rotation)==0,"Center Air Mouse must align to the current view");
+            var offset = Quaternion.Euler(0,-12,0)*grip;
+            input.ReplayPointer(offset,3,initial);
+            int packed = input.AirRay(offset,initial.rotation);
+            var decoded = Quaternion.Euler((packed<<17>>17)/64f,(packed<<2>>17)/64f,0)*Vector3.forward;
+            Require(Vector3.Angle(initial.rotation*decoded,input.BeamRay.forward)<.05f,"Air and Beam aim diverged");
+            Require(beamError < .1f && airError < .01f && handError < .005f,
+                $"walking through 210 degrees: Beam heading error {beamError:F3} deg, Air step error {airError:F3} deg, hand drift {handError:F4} m");
+        }
+
         static void CheckBeam()
         {
+            CheckWalkingPointers();
             CheckStick();
             CheckManualConnection();
             var edges = new List<int>();
@@ -71,7 +115,8 @@ namespace Avtl
                 {
                     controls.LowPointer = low;
                     var direction = Quaternion.LookRotation(new Vector3(point.x, point.y, 1));
-                    controls.ReplayPointer(basis * direction, start + 1);
+                    var heading = Quaternion.Euler(0,basis.eulerAngles.y,0);
+                    controls.ReplayPointer(heading * direction * Quaternion.Inverse(heading) * basis, start + 1);
                     var grip = controls.RightAim[0];
                     var matrix = Matrix4x4.TRS(grip.position, grip.rotation, Vector3.one);
                     file.Write(FormattableString.Invariant($"1 {(low ? 1 : 0)} {point.x:R} {point.y:R}"));
@@ -243,13 +288,14 @@ namespace Avtl
             input.ReadPad(slide);
             input.ReplayPointer(turn,5.5f);
             input.ReadPad(-2);
-            var center = Quaternion.Euler(15,179,-10);
-            Require(Vector2.Distance(BeamInput.AirPosition(center,center),new Vector2(.5f,.5f)) < .001f &&
-                Vector2.Distance(BeamInput.AirPosition(center,center * Quaternion.Euler(4.5f,8,0)),
-                    new Vector2(.55f,.55f)) < .001f &&
-                BeamInput.AirPosition(center,center * Quaternion.Euler(50,85,0)) == Vector2.one &&
-                BeamInput.AirPosition(center,center * Quaternion.Euler(-50,-85,0)) == Vector2.zero,
-                "Air mouse failed recenter, yaw wrap, vertical direction or screen clamping");
+            var center = Quaternion.Euler(0,179,0);
+            var air = new BeamInput.AirAim();
+            air.Reset(center);
+            Require(Vector2.Distance(air.Sample(center),new Vector2(.5f,.5f)) < .001f &&
+                Vector2.Distance(air.Sample(center * Quaternion.Euler(4.5f,8,0)),new Vector2(.55f,.55f)) < .001f &&
+                air.Sample(center * Quaternion.Euler(50,85,0)).x > 1 &&
+                air.Sample(center * Quaternion.Euler(-50,-85,0)).x < 0,
+                "Air mouse failed neutral grip, yaw wrap or unbounded travel");
             input.Touch(true);
             input.Dashboard();
             input.Sample(Quaternion.identity,Vector3.zero,turn,Vector3.zero);

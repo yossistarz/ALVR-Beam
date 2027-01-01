@@ -54,7 +54,7 @@ final class RemotePanel extends LinearLayout {
     private static final String[] AIR_SPEED = {"0.25×","0.5×","1×","1.5×","2×"};
     private static final float[] AIR_GAIN = {.25f,.5f,1f,1.5f,2f};
     private int airSpeed;
-    private boolean relativeAir;
+    private boolean relativeAir, haptics;
     private static final String[] MODIFIER_NAMES = {"Ctrl","Shift","Alt","Win"};
     private int zoom, gain;
     private static final String[] HEIGHT = {"Low","Eye"}, OVERLAY = {"Auto","Show","Hide"},
@@ -110,6 +110,7 @@ final class RemotePanel extends LinearLayout {
         air = settings.getBoolean("airMouse",false);
         airSpeed = Math.max(0,Math.min(AIR_GAIN.length-1,settings.getInt("airSpeed",2)));
         relativeAir = settings.getBoolean("relativeAir",true);
+        haptics = settings.getBoolean("remoteHaptics",true);
         zoom = Math.max(0,Math.min(ZOOM.length-1,settings.getInt("pinchMode",0)));
         gain = readPinchGain(settings.getInt("pinchGain",-1));
         page = settings.getBoolean("setup",false) ? "remote" : "setup";
@@ -343,14 +344,28 @@ final class RemotePanel extends LinearLayout {
 
     boolean desktopMode() { return mode >= 2 || pending >= 2; }
 
-    void aim(float x, float y) {
-        if (pad != null && airSession < -1 && (mouseMenu == null || x < 0)) pad.aim(x,y);
+    void aim(float x, float y, int ray) {
+        if (pad != null && airSession < -1 && mouseMenu == null) pad.aim(x,y,ray);
     }
 
-    private void centerAir() {
-        if (!pc.airSupported() || pad == null) return;
-        pad.stopAim();
+    private void tick() {
+        if (haptics) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+    }
+
+    private void airCenter(LinearLayout row) {
+        row.setGravity(Gravity.CENTER);
+        TextView label = text(row,"Center Air Mouse",14,0xffff926c,-1,0);
+        label.setTypeface(Typeface.DEFAULT_BOLD);
+        label.setCompoundDrawablePadding(dp(8));
+        label.setCompoundDrawables(glyph(6,0xffff926c,18),null,null,null);
+        row.setContentDescription("Center Air Mouse");
         airSession = --nextAirSession;
+        row.setOnClickListener(view -> {
+            if (!pc.airSupported() || pad == null) return;
+            pad.centerAim();
+            airSession = --nextAirSession;
+            tick();
+        });
     }
 
     private final BroadcastReceiver power = new BroadcastReceiver() {
@@ -630,13 +645,19 @@ final class RemotePanel extends LinearLayout {
         if (first) text(this,"Streaming is ready. These extras are optional and can be changed anytime.",14,GRAY,-1,10);
         LinearLayout list = scroll();
         text(list,"PC CONTROL",12,GRAY,-1,22);
+        if (!first) row(list,"Haptic feedback","Center and mouse clicks",haptics ? "On" : "Off",haptics,() -> {
+            haptics = !haptics;
+            settings.edit().putBoolean("remoteHaptics",haptics).apply();
+            drawPage();
+        });
         if (!first) row(list,"Start on","Next connection",MODES[startup],true,() -> go("startup"));
         String state = pc.connected() ? "On" : pc.busy() ? "Connecting" : pc.needsReset() ? "Reset" :
             pc.paired() ? "Resume" : "Pair";
         row(list,"Keyboard & mouse","Send input to "+name,state,pc.connected(),() -> pair(-1));
         deviceLabel = row(list,"Bluetooth devices",pc.peripherals(),"Manage",false,() -> permission("bluetooth"));
         if (!first) {
-            row(list,"Air mouse",relativeAir ? "Windows AR Space" : "Desktop",AIR_SPEED[airSpeed],false,() -> go("air"));
+            row(list,"Air mouse",relativeAir ? "Windows AR Space" : "Desktop",
+                relativeAir && pc.raySupported() ? "Beam aim" : AIR_SPEED[airSpeed],false,() -> go("air"));
             row(list,"Pinch zoom","Touchpad · "+GAIN[gain],ZOOM[zoom],false,() -> go("zoom"));
             row(list,"Mouse prediction","Experimental · mouse and touchpad",
                 pc.connected() && !pc.motionSupported() ? "Update PC" : PREDICTION[pc.prediction()],
@@ -728,12 +749,17 @@ final class RemotePanel extends LinearLayout {
         for (int i=0;i<2;i++) {
             boolean relative = i == 0;
             row(list,relative ? "Windows AR Space" : "Desktop",
-                relative ? "Move from the current cursor" : "Aim on the primary display",
+                relative ? "Point like the Beam" : "Aim on the primary display",
                 relative == relativeAir ? "Selected" : "",relative == relativeAir,() -> {
                     relativeAir = relative;
                     settings.edit().putBoolean("relativeAir",relative).apply();
                     drawPage();
                 });
+        }
+        if (relativeAir && pc.raySupported()) {
+            text(list,"Aim at the focused window. Center Air Mouse aligns your grip to the direction you are looking, just like Center Beam.",14,GRAY,-1,16);
+            primary("Done",back(() -> go("settings")));
+            return;
         }
         text(list,"SENSITIVITY",12,GRAY,-1,20);
         LinearLayout levels = line(list,48,10);
@@ -746,8 +772,8 @@ final class RemotePanel extends LinearLayout {
             });
             if (i == airSpeed) level.setTextColor(ORANGE);
         }
-        text(list,relativeAir ? "Center Air Mouse makes your current grip neutral without moving the cursor." :
-            "Center Air Mouse aligns your current grip with the center of the screen.",14,GRAY,-1,16);
+        text(list,relativeAir ? "Relative fallback. Use matching Direct and Windows AR Space builds for Beam aim." :
+            "Center Air Mouse aligns your grip to the center of the primary display.",14,GRAY,-1,16);
         primary("Done",back(() -> go("settings")));
     }
 
@@ -1100,9 +1126,9 @@ final class RemotePanel extends LinearLayout {
         }
         String zoomHint = zoom == 1 || pc.zoomSupported() ? "Pinch to zoom "+GAIN[gain] : "Update PC for zoom";
         pad = add(track,new RemotePad(pc,mode,pinchSensitivity(gain),zoom == 1,this::updatePadModifiers,
-            airMode,zoomHint,relativeAir,AIR_GAIN[airSpeed]),0,mode == 2 ? 0 : 4);
+            airMode,zoomHint,relativeAir,AIR_GAIN[airSpeed],this::tick),0,mode == 2 ? 0 : 4);
         if (mode == 0) {
-            TextView beam = button(this,"Center Beam",50,8,() -> pc.action("centerBeam"));
+            TextView beam = button(this,"Center Beam",50,8,() -> { pc.action("centerBeam"); tick(); });
             beam.setTextColor(ORANGE);
         } else if (mode == 2) {
             TextView hint = text(track,"Swipe down to lock · Tap the locked key to release",12,0xffadb0bb,27,0);
@@ -1115,14 +1141,7 @@ final class RemotePanel extends LinearLayout {
             add(track,new View(activity),1,0).setBackgroundColor(0x16ffffff);
             LinearLayout clicks = line(track,58,0);
             if (airMode) {
-                clicks.setGravity(Gravity.CENTER);
-                TextView reset = text(clicks,"Center Air Mouse",14,0xffff926c,-1,0);
-                reset.setTypeface(Typeface.DEFAULT_BOLD);
-                reset.setCompoundDrawablePadding(dp(8));
-                reset.setCompoundDrawables(glyph(6,0xffff926c,18),null,null,null);
-                clicks.setContentDescription("Center Air Mouse");
-                clicks.setOnClickListener(v -> centerAir());
-                centerAir();
+                airCenter(clicks);
             } else {
                 mouseButton(clicks,"Left click",0,pad.left);
                 add(clicks,new View(activity),1,0).setBackgroundColor(0x16ffffff);
@@ -1132,14 +1151,11 @@ final class RemotePanel extends LinearLayout {
         LinearLayout quick = line(this,77,20);
         TextView center = quickButton(quick,"Recenter View",() -> pc.action("center"));
         center.setContentDescription("Recenter View");
-        TextView steam = quickButton(quick,desktopMode() ? "VR paused" : "SteamVR",() -> pc.action("steam"));
-        if (desktopMode()) steam.setEnabled(false);
         sound = quickButton(quick,"",() -> pc.action("mute"));
         microphoneButton = quickButton(quick,"",this::toggleMicrophone);
         updateSpeaker();
         microphone(microphoneState);
         center.setCompoundDrawables(null,glyph(6,WHITE),null,null);
-        if (!desktopMode()) steam.setCompoundDrawables(null,glyph(7,WHITE),null,null);
     }
 
     private TextView quickButton(LinearLayout row, String title, Runnable click) {
@@ -1184,7 +1200,7 @@ final class RemotePanel extends LinearLayout {
                         if (dy >= dp(24) && dy > Math.abs(dx)) keys.lock(index);
                         else keys.release(index,!moved && Math.hypot(dx,dy) <= slop &&
                             event.getEventTime()-event.getDownTime() < ViewConfiguration.getLongPressTimeout());
-                        if (locked != keys.locked(index))
+                        if (haptics && locked != keys.locked(index))
                             view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                         break;
                     case MotionEvent.ACTION_POINTER_DOWN:
@@ -1214,12 +1230,13 @@ final class RemotePanel extends LinearLayout {
 
     private void mouseButton(LinearLayout row, String title, int gap, PadButton input) {
         // Keep click activation for keyboard/accessibility, but touch needs both edges.
-        TextView key = button(row,title,0,gap,() -> input.tap(SystemClock.uptimeMillis()));
+        TextView key = button(row,title,0,gap,() -> { input.tap(SystemClock.uptimeMillis()); tick(); });
         key.setBackground(null);
         key.setOnTouchListener((view,event) -> {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     view.setPressed(input.press(SystemClock.uptimeMillis()));
+                    if (view.isPressed()) tick();
                     break;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:

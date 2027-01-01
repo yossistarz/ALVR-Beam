@@ -9,6 +9,7 @@ final class PadGesture {
     private final float density, slop;
     private final float gain;
     private final PadModifiers modifiers;
+    private final boolean atomicWheel;
     private float startX, startY, span, scroll;
     private float firstX, firstY, secondX, secondY;
     private boolean zoomAvailable, tapCandidate;
@@ -17,11 +18,16 @@ final class PadGesture {
     private boolean pinchOnly;
 
     PadGesture(PhoneInput.Sink sink, float density, float slop, float gain, PadModifiers wheelZoom) {
+        this(sink,density,slop,gain,wheelZoom,false);
+    }
+
+    PadGesture(PhoneInput.Sink sink, float density, float slop, float gain, PadModifiers wheelZoom, boolean atomicWheel) {
         this.sink = sink;
         this.density = density;
         this.slop = slop;
         this.gain = gain;
         modifiers = wheelZoom;
+        this.atomicWheel = atomicWheel;
     }
 
     void begin(float x1, float y1, float x2, float y2, boolean canZoom) {
@@ -59,7 +65,8 @@ final class PadGesture {
                 tapCandidate = false;
             if (pinchOnly && (!zoomAvailable || spread < slop)) return;
             if (pinchOnly || zoomAvailable && spread >= slop && spread > travel * 1.25) mode = Mode.ZOOM;
-            else if (travel >= slop && (!zoomAvailable || travel >= spread))
+            else if (travel >= slop && (!zoomAvailable || travel >= spread &&
+                (x1-firstX)*(x2-secondX)+(y1-firstY)*(y2-secondY) > slop*slop*.25f))
                 mode = Math.abs(centerX-startX) > Math.abs(centerY-startY) ? Mode.HORIZONTAL : Mode.VERTICAL;
             else return;
         }
@@ -83,8 +90,11 @@ final class PadGesture {
                 int delta = wheel-lastZoom;
                 if (delta != 0) {
                     lastZoom = wheel;
-                    modifiers.zoom(true);
-                    sink.send(-3,delta);
+                    if (atomicWheel) sink.send(-18,delta);
+                    else {
+                        modifiers.zoom(true);
+                        sink.send(-3,delta);
+                    }
                 }
             }
         } else {
@@ -128,7 +138,7 @@ final class PadGesture {
         mode = Mode.IDLE;
         if (zoom) {
             if (modifiers == null) sink.send(-12,0);
-            else modifiers.zoom(false);
+            else if (!atomicWheel) modifiers.zoom(false);
         }
     }
 }

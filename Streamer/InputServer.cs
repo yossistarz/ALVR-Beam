@@ -26,6 +26,9 @@ internal sealed class InputServer(
     public event Action<string>? MouseStats;
     public event Action<bool?>? Wearing;
     public Func<int,int,bool>? SpatialAim;
+    public Func<bool>? DirectActive;
+    public Action<int?>? AirRay;
+    internal static readonly SslApplicationProtocol RayProtocol = new("alvr-beam-input/7");
     internal static readonly SslApplicationProtocol SpatialProtocol = new("alvr-beam-input/6");
     internal static readonly SslApplicationProtocol AirProtocol = new("alvr-beam-input/5");
     internal static readonly SslApplicationProtocol PresenceProtocol = new("alvr-beam-input/4");
@@ -175,7 +178,9 @@ internal sealed class InputServer(
         using var tls = new SslStream(client.GetStream());
         await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions {
             ServerCertificate = cert,
-            ApplicationProtocols = [PcMenuServer.Protocol, SpatialProtocol, AirProtocol, PresenceProtocol, ZoomProtocol, MotionProtocol],
+            ApplicationProtocols = DirectActive?.Invoke() == true && AirRay != null
+                ? [PcMenuServer.Protocol, RayProtocol, SpatialProtocol, AirProtocol, PresenceProtocol, ZoomProtocol, MotionProtocol]
+                : [PcMenuServer.Protocol, SpatialProtocol, AirProtocol, PresenceProtocol, ZoomProtocol, MotionProtocol],
             EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
         }, token);
         if (tls.NegotiatedApplicationProtocol == PcMenuServer.Protocol)
@@ -252,7 +257,8 @@ internal sealed class InputServer(
             Authorized?.Invoke(RecordId(digest),address);
             Status?.Invoke($"PC input enabled · {address}", false);
             using var input = new PcInput(deliver, message => MouseStats?.Invoke(message));
-            bool spatial = tls.NegotiatedApplicationProtocol == SpatialProtocol;
+            bool ray = tls.NegotiatedApplicationProtocol == RayProtocol;
+            bool spatial = ray || tls.NegotiatedApplicationProtocol == SpatialProtocol;
             bool supportsAir = spatial || tls.NegotiatedApplicationProtocol == AirProtocol;
             bool supportsPresence = supportsAir || tls.NegotiatedApplicationProtocol == PresenceProtocol;
             bool supportsZoom = supportsPresence || tls.NegotiatedApplicationProtocol == ZoomProtocol;
@@ -279,6 +285,9 @@ internal sealed class InputServer(
                 else if (supportsZoom && code == -12) input.Pinch(value);
                 else if (supportsAir && code == -14) input.Aim(value);
                 else if (spatial && code == -15) input.Turn(value,SpatialAim);
+                else if (ray && code == -16) AirRay?.Invoke(value);
+                else if (ray && code == -17 && value == 0) AirRay?.Invoke(null);
+                else if (ray && code == -18) input.ZoomWheel(value);
                 else if (supportsPresence && code == -13 && value is >= 0 and <= 2)
                     Wearing?.Invoke(value == 0 ? null : value == 1);
                 else input.Receive(packet);
@@ -286,6 +295,7 @@ internal sealed class InputServer(
         }
         finally
         {
+            AirRay?.Invoke(null);
             Wearing?.Invoke(null);
             MouseStats?.Invoke("");
             lock (gate) { active = null; activeId = null; decision = null; }

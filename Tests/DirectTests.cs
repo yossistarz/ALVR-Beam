@@ -7,6 +7,24 @@ namespace Avtl;
 
 public class DirectTests
 {
+    [Theory]
+    [InlineData("auto",true,"h264_mf")]
+    [InlineData("auto",false,"libx264")]
+    [InlineData("native",true,"h264_mf")]
+    [InlineData("h264_nvenc",false,"libx264")]
+    public void ArmDirectProbesMediaFoundationInsteadOfLoadingNvenc(string saved,bool available,string expected)
+    {
+        Assert.Equal(expected,DirectEncoder.ArmBackend(saved,() => available));
+    }
+
+    [Theory]
+    [InlineData("h264_mf")]
+    [InlineData("libx264")]
+    public void ArmDirectRespectsExplicitEncoderWithoutProbing(string encoder)
+    {
+        Assert.Equal(encoder,DirectEncoder.ArmBackend(encoder,() => throw new Exception("Unexpected probe")));
+    }
+
     [Fact]
     public void PositionValidityIsScopedToTheExactHeadSample()
     {
@@ -293,6 +311,10 @@ public class DirectTests
         using var view = map.CreateViewAccessor();
         host.Publish(true);
         Assert.Equal(3,view.ReadInt32(8));
+        host.SetAirRay(unchecked((int)0xc0000010));
+        Assert.Equal(unchecked((int)0xc0000010),view.ReadInt32(2264));
+        host.SetAirRay(null);
+        Assert.Equal(0L,view.ReadInt64(2264));
         Assert.False(host.TryTurn(96,-48));
         view.Write(2240,view.ReadInt64(16));
         view.Write(2248,Environment.TickCount64);

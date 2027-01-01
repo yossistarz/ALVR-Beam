@@ -92,6 +92,12 @@ internal sealed class PcInput(Action<InputEvent> deliver, Action<string>? report
             Move(new Vector2(MathF.Round(x/8f),MathF.Round(y/8f)));
     }
 
+    internal void ZoomWheel(int delta)
+    {
+        if (delta is < -12000 or > 12000) throw new InvalidDataException("Invalid zoom delta");
+        if (delta != 0) deliver(new(-18,down.Contains(0xa2) || down.Contains(0xa3) ? 1 : 0,delta));
+    }
+
     // Protocol 3: -12 carries the finger separation in 1/10000 of the starting span.
     internal void Pinch(int scale)
     {
@@ -231,6 +237,11 @@ internal sealed class WindowsInput(Action<string> notice)
 
     public void Send(InputEvent ev)
     {
+        if (ev.Kind == -18)
+        {
+            ZoomWheel(ev.Value,ev.Code != 0);
+            return;
+        }
         if (ev.Kind == -12)
         {
             int delta = zoom.Update(ev.Value);

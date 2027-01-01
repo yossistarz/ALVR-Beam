@@ -357,7 +357,7 @@ public class InputTests
             server.Decide(approve);
         };
 
-        async Task<int> Exchange(byte mode, byte[] identity, bool press = false, bool history = false, bool zoom = false, bool wear = false, bool air = false, bool spatial = false)
+        async Task<int> Exchange(byte mode, byte[] identity, bool press = false, bool history = false, bool zoom = false, bool wear = false, bool air = false, bool spatial = false, bool ray = false)
         {
             using var client = new TcpClient();
             await client.ConnectAsync((IPEndPoint)listener.LocalEndpoint, stop);
@@ -366,7 +366,8 @@ public class InputTests
             using var tls = new SslStream(client.GetStream(), false, (_, presented, _, _) =>
                 presented != null && presented.GetRawCertData().SequenceEqual(cert.RawData));
             await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions {
-                TargetHost = "localhost", ApplicationProtocols = spatial ? [InputServer.SpatialProtocol,InputServer.AirProtocol] :
+                TargetHost = "localhost", ApplicationProtocols = ray ? [InputServer.RayProtocol,InputServer.SpatialProtocol] :
+                    spatial ? [InputServer.SpatialProtocol,InputServer.AirProtocol] :
                     air ? [InputServer.AirProtocol,InputServer.PresenceProtocol] :
                     wear ? [InputServer.PresenceProtocol,InputServer.ZoomProtocol] :
                     zoom ? [InputServer.ZoomProtocol,InputServer.MotionProtocol] :
@@ -377,6 +378,15 @@ public class InputTests
             if (mode == 1 && approve) await tls.WriteAsync(new byte[] {1}, stop);
             var ack = new byte[1];
             await tls.ReadExactlyAsync(ack, stop);
+            if (ray && ack[0] == 1)
+            {
+                Assert.Equal(InputServer.RayProtocol,tls.NegotiatedApplicationProtocol);
+                await tls.WriteAsync(Event(-16,0x40000000),stop);
+                await tls.WriteAsync(Event(-18,24),stop);
+                await tls.WriteAsync(Event(-16,unchecked((int)0xc0000000)),stop);
+                await tls.WriteAsync(Event(-17,0),stop);
+                await tls.WriteAsync(Event(-16,1234),stop);
+            }
             if (spatial && ack[0] == 1)
             {
                 Assert.Equal(InputServer.SpatialProtocol,tls.NegotiatedApplicationProtocol);
@@ -464,6 +474,13 @@ public class InputTests
             server.SpatialAim = (x,y) => { events.Add(new(-15,x,y)); return true; };
             Assert.Equal(1, await Exchange(2,secret,spatial:true));
             Assert.Equal(new InputEvent(-15,-96,48),Assert.Single(events));
+            events.Clear();
+            var rays = new List<int?>();
+            server.DirectActive = () => true;
+            server.AirRay = rays.Add;
+            Assert.Equal(1, await Exchange(2,secret,ray:true));
+            Assert.Equal(new int?[]{0x40000000,unchecked((int)0xc0000000),null,1234,null},rays);
+            Assert.Equal(new InputEvent(-18,0,24),Assert.Single(events));
             server.Forget();
             Assert.Equal(0, await Exchange(2, secret));
             Assert.Equal(0, await Exchange(2, second));

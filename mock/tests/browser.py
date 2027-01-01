@@ -64,6 +64,7 @@ class Preview(unittest.TestCase):
 
     def test_native_windows_dashboard_and_confirmation(self):
         self.load_panel(False)
+        expect(self.page.get_by_role("button", name="Switch to SteamVR")).to_be_visible()
         self.press(self.page, "Open ALVR")
         self.assertEqual(self.page.evaluate("commands.at(-1).action"), "alvr")
         self.press(self.page, "Manage all")
@@ -72,6 +73,18 @@ class Preview(unittest.TestCase):
         self.assertEqual(self.page.evaluate("commands.length"), 2)
         self.press(self.page.get_by_role('dialog'), "Forget device")
         self.assertEqual(self.page.evaluate("commands.at(-1)"), {"action":"forget","id":"b","value":""})
+
+    def test_arm64_windows_dashboard_offers_direct_only(self):
+        self.load_panel(False)
+        self.page.evaluate("""receive({directOnly:true,mode:'Choose on Beam',startup:'Choose on Beam',
+          devices:[],nearby:[],history:[]})""")
+        expect(self.pc).not_to_contain_text("SteamVR")
+        self.press(self.pc, "Start Direct")
+        self.assertEqual(self.page.evaluate("commands.at(-1).action"), "switch")
+        self.page.evaluate("receive({directOnly:true,mode:'Direct',devices:[],nearby:[],history:[]})")
+        expect(self.pc).not_to_contain_text("SteamVR")
+        self.press(self.pc, "Settings")
+        expect(self.pc.locator("[data-startup] option")).to_have_text(["Choose on Beam", "Direct"])
 
     def test_beam_back_dismisses_then_returns_to_originating_tab(self):
         self.load_panel(True)
@@ -377,7 +390,7 @@ class Preview(unittest.TestCase):
         expect(self.page.locator("output")).to_have_text("View recentered")
         self.press(remote, "Touchpad")
         expect(remote.get_by_role("button", name="Center Beam")).to_have_count(0)
-        expect(remote.get_by_role("button", name="VR paused")).to_be_disabled()
+        expect(remote.get_by_role("button", name="VR paused")).to_have_count(0)
         pad = remote.locator(".touch").bounding_box()
         cursor = self.page.locator("#cursor")
         start = cursor.bounding_box()["x"]
@@ -403,7 +416,7 @@ class Preview(unittest.TestCase):
         self.press(self.page, "Codes match")
         self.press(self.page, "Allow input")
         field = self.page.locator("#type")
-        expect(remote.get_by_role("button", name="VR paused")).to_be_disabled()
+        expect(remote.get_by_role("button", name="VR paused")).to_have_count(0)
         expect(field).to_be_focused()
         self.page.keyboard.insert_text("שלום 世界")
         expect(self.page.locator("#query")).to_have_text("שלום 世界")
@@ -435,7 +448,7 @@ class Preview(unittest.TestCase):
         self.press(remote,"Choose mouse mode")
         self.press(remote,"Air mouse")
         expect(remote.get_by_role("button",name="Left click")).to_have_count(0)
-        self.press(remote,"Center Air Mouse")
+        expect(remote.get_by_role("button",name="Center Air Mouse")).to_be_visible()
         cursor=self.page.locator("#cursor")
         folder=self.page.locator(".air-card")
         notice=self.page.locator("output")
@@ -478,10 +491,24 @@ class Preview(unittest.TestCase):
         expect(notice).to_have_text("Dropped")
         self.press(remote,"Center Air Mouse")
         self.assertEqual(cursor.bounding_box()["x"],x0)
+        expect(remote.locator(".quick button")).to_have_count(3)
         self.press(remote,"Choose mouse mode")
         self.press(remote,"Trackpad")
         expect(remote.get_by_role("button",name="Left click")).to_be_visible()
         expect(remote.get_by_role("button",name="Right click")).to_be_visible()
+
+    def test_remote_haptic_preference_and_no_dashboard(self):
+        self.page.goto((Path(__file__).resolve().parents[1] / "remote.html").as_uri())
+        remote = self.page.locator("#remote")
+        for mode in ("Beam","Hands","Touchpad"):
+            self.press(remote,mode)
+            expect(remote.locator(".quick button")).to_have_count(3)
+            expect(remote.get_by_role("button",name="SteamVR")).to_have_count(0)
+        self.press(remote,"Settings")
+        remote.locator('[data-do="haptics"]').click()
+        self.page.reload()
+        self.press(remote,"Settings")
+        expect(remote.locator('[data-do="haptics"]')).to_contain_text("Off")
 
     def test_beam_edge_hint_margin_and_return(self):
         self.page.goto((Path(__file__).resolve().parents[1] / "edge.html").as_uri())

@@ -701,7 +701,7 @@ namespace Avtl
                 phone.SetBackground(backgroundOnly);
                 ReportWear();
                 if (backgroundOnly) alvr.SetMicrophone(0);
-                phone.UpdateRemote(alvr);
+                phone.UpdateRemote(alvr,orientation);
                 if (alvr == null) return;
                 var selectedWarp = translation.EffectiveWarp(phone.Warp);
                 bool request = selectedWarp == WarpMode.Depth || selectedWarp == WarpMode.XrealPlane;

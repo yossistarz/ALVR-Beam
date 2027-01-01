@@ -55,6 +55,7 @@ internal sealed class BeamExchange : IDisposable
         view.Write(2240,0L);
         view.Write(2248,0L);
         view.Write(2256,0L);
+        view.Write(2264,0L);
         view.Write(2080,0L);
         view.Write(2088,0L);
         for (int i=0;i<16;i++) view.Write(2104+i*8,0L);
@@ -65,6 +66,17 @@ internal sealed class BeamExchange : IDisposable
     }
 
     internal void Share(nint texture) => view.Write(2080,(long)texture);
+
+    // One atomic, expiring snapshot: uptime (ms) and the authenticated Air ray.
+    internal void SetAirRay(int? sample)
+    {
+        lock (turns)
+        {
+            if (disposed || !Direct) return;
+            view.Write(2264, streaming && sample.HasValue ?
+                (Environment.TickCount64 << 32) | (uint)sample.Value : 0L);
+        }
+    }
     // An active producer leases angular deltas. Cumulative axes preserve
     // multiple TLS input samples between Unity frames, including wraparound.
     internal bool TryTurn(int x, int y)

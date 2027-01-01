@@ -185,9 +185,11 @@ impl Default for EncoderSettings {
     }
 }
 
-const ENCODERS: [(&str, &str); 5] = [
+const ENCODERS: &[(&str, &str)] = &[
     ("auto", "Auto"),
+    #[cfg(not(target_arch = "aarch64"))]
     ("native", "Native NVIDIA NVENC"),
+    #[cfg(not(target_arch = "aarch64"))]
     ("h264_nvenc", "FFmpeg NVIDIA NVENC"),
     ("h264_mf", "FFmpeg Media Foundation"),
     ("libx264", "FFmpeg x264 (CPU)"),
@@ -213,7 +215,7 @@ impl EncoderSettings {
                 egui::ComboBox::from_id_salt("direct_backend")
                     .selected_text(name)
                     .show_ui(ui, |ui| {
-                        for (key, label) in ENCODERS {
+                        for &(key, label) in ENCODERS {
                             ui.selectable_value(&mut self.backend, key.to_owned(), label);
                         }
                     });
@@ -227,7 +229,7 @@ impl EncoderSettings {
         } else if forced {
             hint(ui, "Encoder overridden by ALVR_BEAM_ENCODER.");
         }
-        if pinned || (!forced && matches!(self.backend.as_str(), "auto" | "native")) {
+        if !cfg!(target_arch = "aarch64") && (pinned || (!forced && matches!(self.backend.as_str(), "auto" | "native"))) {
             row(ui, "NVENC preset", |ui| {
                 egui::ComboBox::from_id_salt("nvenc_preset")
                     .selected_text(format!("P{}", self.preset))
@@ -661,7 +663,7 @@ impl Dashboard {
     fn rates(&mut self, ui: &mut egui::Ui) {
         let video = &mut self.values["video"];
         let pinned = video["adapter_index"].as_u64().unwrap_or(0) != 0;
-        let ffmpeg =
+        let ffmpeg = cfg!(target_arch = "aarch64") ||
             !pinned && (self.forced_encoder || !matches!(self.encoder.backend.as_str(), "auto" | "native"));
         section(
             ui,

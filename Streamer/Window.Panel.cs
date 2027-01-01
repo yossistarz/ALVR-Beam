@@ -111,15 +111,21 @@ public partial class StreamerWindow
         finally { removing.Remove(key); }
     }
 
-    private async void OpenPanel(object sender,RoutedEventArgs args)
+    private async void OpenPanel(object? sender,EventArgs args)
     {
+        ContentRendered -= OpenPanel;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(12));
         try
         {
-            var environment = await CoreWebView2Environment.CreateAsync(null,Path.Combine(PanelFolder,"WebView"));
+            StartupStage("Starting WebView2");
+            var options = Arm64 ? new CoreWebView2EnvironmentOptions("--disable-gpu") : null;
+            var environment = await CoreWebView2Environment.CreateAsync(null,
+                Path.Combine(PanelFolder,Arm64 ? "WebView-arm64" : "WebView"),options).WaitAsync(timeout.Token);
             if (stop.IsCancellationRequested) return;
             var view = panelView = new WebView2 { DefaultBackgroundColor = System.Drawing.Color.FromArgb(22,23,30) };
             Root.Children.Add(view);
-            await view.EnsureCoreWebView2Async(environment);
+            await view.EnsureCoreWebView2Async(environment).WaitAsync(timeout.Token);
             if (stop.IsCancellationRequested) return;
             var browser = view.CoreWebView2;
             var settings = browser.Settings;
@@ -141,13 +147,20 @@ public partial class StreamerWindow
                     $"Content-Type: {mime}; charset=utf-8\r\nCache-Control: no-store");
             };
             browser.WebMessageReceived += PanelCommand;
-            browser.ProcessFailed += (_,e)=> { if (e.ProcessFailedKind==CoreWebView2ProcessFailedKind.RenderProcessExited) UseFallback(); };
+            browser.ProcessFailed += (_,e)=>
+            {
+                if (e.ProcessFailedKind is CoreWebView2ProcessFailedKind.RenderProcessExited or
+                    CoreWebView2ProcessFailedKind.BrowserProcessExited or CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+                    Dispatcher.InvokeAsync(() => { if (!stop.IsCancellationRequested && panelView == view) UseFallback(); });
+            };
+            StartupStage("Loading device manager");
             browser.Navigate(Origin+"index.html");
             await Task.Delay(8000,stop.Token);
-            if (!panelReady) UseFallback();
+            if (!panelReady && panelView == view) UseFallback();
         }
         catch (Exception e) when (e is COMException or InvalidOperationException or IOException or UnauthorizedAccessException
-            or WebView2RuntimeNotFoundException or OperationCanceledException or NotImplementedException)
+            or WebView2RuntimeNotFoundException or OperationCanceledException or NotImplementedException
+            or BadImageFormatException or DllNotFoundException or EntryPointNotFoundException or TypeInitializationException)
         {
             if (!stop.IsCancellationRequested) UseFallback();
         }
@@ -160,7 +173,8 @@ public partial class StreamerWindow
         Fallback.Visibility=Visibility.Visible;
         WindowChrome.SetWindowChrome(this,null);
         WindowStyle=WindowStyle.SingleBorderWindow;
-        Notice.Text="Install the Microsoft Edge WebView2 Runtime to use the new device manager.";
+        Notice.Text="Device manager unavailable. Using basic controls. Check the Microsoft Edge WebView2 Runtime.";
+        StartupStage("Basic controls ready (WebView2 unavailable)");
     }
 
     private object? Approval()
@@ -213,7 +227,7 @@ public partial class StreamerWindow
         var json=JsonSerializer.Serialize(new {
             devices,nearby,history=book.history,connected,prompt,coordinator,
             requests=requests.Select(kv=>new {id=kv.Key,name=kv.Value.Id,label="Match the headset ID on the Beam"}),
-            name=Environment.MachineName, mode=backend==0?"Choose on Beam":direct?"Direct":"SteamVR",
+            name=Environment.MachineName, directOnly=Arm64, mode=backend==0?"Choose on Beam":direct?"Direct":"SteamVR",
             network=Environment.MachineName+" · Network details",details=Details.Text,
             heading=Heading.Text,stats=Statistics.Text,offline=Service.Text.Contains("Offline"),
             startup=StartupMode.Text,automatic=AutoPackets.IsChecked==true,compatible=Compatibility.IsChecked==true,
@@ -291,6 +305,7 @@ public partial class StreamerWindow
                     WindowChrome.SetWindowChrome(this,new WindowChrome { CaptionHeight=0,ResizeBorderThickness=new Thickness(5),
                         GlassFrameThickness=new Thickness(0),CornerRadius=new CornerRadius(16) });
                     panelReady=true;
+                    StartupStage("Device manager ready");
                     break;
                 case "min": WindowState=WindowState.Minimized; return;
                 case "max": WindowState=WindowState==WindowState.Maximized?WindowState.Normal:WindowState.Maximized; return;
@@ -305,6 +320,7 @@ public partial class StreamerWindow
                     AutoPackets.IsChecked=AutoPackets.IsChecked!=true;ChangePacketSizing(this,new RoutedEventArgs());break;
                 case "Compatibility": Compatibility.IsChecked=Compatibility.IsChecked!=true;ChangeCompatibility(this,new RoutedEventArgs());break;
                 case "startup" when value is "Direct" or "SteamVR" or "Choose on Beam":
+                    if (Arm64 && value=="SteamVR") return;
                     StartupMode.SelectedIndex=value=="Direct"?1:value=="SteamVR"?2:0;break;
                 case "rename" when saved!=null: book.Rename(saved,value);break;
                 case "forget" when saved!=null: Revoke(saved,-1);break;

@@ -53,6 +53,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     private static final String PRESENCE_PROTOCOL = "alvr-beam-input/4";
     private static final String AIR_PROTOCOL = "alvr-beam-input/5";
     private static final String SPATIAL_PROTOCOL = "alvr-beam-input/6";
+    private static final String RAY_PROTOCOL = "alvr-beam-input/7";
     private volatile int wearState;
     private final RemotePanel panel;
     final PanelBack back;
@@ -131,11 +132,11 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
         return view.panel.desktopMode() ? -1 : view.stick;
     }
 
-    public static void aim(long session, float x, float y) {
+    public static void aim(long session, float x, float y, int ray) {
         PcControls view = current;
         if (view != null) view.post(() -> {
             if (view.airSupported() && view.panel.airSession == session)
-                view.panel.aim(x,y);
+                view.panel.aim(x,y,ray);
         });
     }
 
@@ -260,6 +261,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     boolean motionSupported() { return connected() && link.motion; }
     boolean zoomSupported() { return connected() && link.zoom; }
     boolean airSupported() { return connected() && link.air; }
+    boolean raySupported() { return connected() && link.ray; }
 
     void setPrediction(int value) {
         if (motionSupported()) send(-11,1);
@@ -505,6 +507,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
         }
         enqueue(MouseBatch.event(code,value));
         if (code == -15 || code == -14 || code == -2) pulse(true);
+        if (code == -18) pulse(false);
         if ((code <= -3 && code >= -7) || code == -12) pulse(false);
     }
 
@@ -655,7 +658,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
         volatile String code;
         final boolean first, explicit;
         volatile boolean ready;
-        boolean motion, zoom, presence, air, spatial;
+        boolean motion, zoom, presence, air, spatial, ray;
 
         Link(boolean first, boolean explicit) {
             super("AVTL-PC-input");
@@ -689,10 +692,11 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
                 try (SSLSocket channel = (SSLSocket)tls.getSocketFactory().createSocket(socket, host, 9946, true)) {
                     channel.setSoTimeout(5000);
                     SSLParameters params = channel.getSSLParameters();
-                    params.setApplicationProtocols(new String[]{SPATIAL_PROTOCOL,AIR_PROTOCOL,PRESENCE_PROTOCOL,PadGesture.PROTOCOL,MouseBatch.PROTOCOL});
+                    params.setApplicationProtocols(new String[]{RAY_PROTOCOL,SPATIAL_PROTOCOL,AIR_PROTOCOL,PRESENCE_PROTOCOL,PadGesture.PROTOCOL,MouseBatch.PROTOCOL});
                     channel.setSSLParameters(params);
                     channel.startHandshake();
-                    spatial = SPATIAL_PROTOCOL.equals(channel.getApplicationProtocol());
+                    ray = RAY_PROTOCOL.equals(channel.getApplicationProtocol());
+                    spatial = ray || SPATIAL_PROTOCOL.equals(channel.getApplicationProtocol());
                     air = spatial || AIR_PROTOCOL.equals(channel.getApplicationProtocol());
                     presence = air || PRESENCE_PROTOCOL.equals(channel.getApplicationProtocol());
                     zoom = presence || PadGesture.PROTOCOL.equals(channel.getApplicationProtocol());

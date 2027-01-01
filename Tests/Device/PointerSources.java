@@ -82,6 +82,7 @@ public final class PointerSources {
                     float jitter = i%2 == 0 ? .001f : -.001f;
                     ar.aim(.5f+jitter,.5f-jitter,1000*i/hz);
                 }
+
                 if (!moves.isEmpty()) throw new AssertionError("Stationary tremor moved the AR cursor");
                 for (int i=1;i<=hz;i++) ar.aim(.55f,.45f,1000+1000*i/hz);
                 int x=0,y=0;
@@ -101,6 +102,91 @@ public final class PointerSources {
                 if (!events.equals(List.of("-5:1","-5:0")) || moves.size()!=1)
                     throw new AssertionError("Deliberate AR drag or release on loss failed");
             }
+        }
+    }
+
+    private static void checkBeamMouse() {
+        List<String> events = new ArrayList<>();
+        List<Runnable> timers = new ArrayList<>();
+        AirMouse[] owner = new AirMouse[1];
+        PadButton left = new PadButton(v -> owner[0].button(-5,v),(r,ms) -> timers.add(r));
+        PadButton right = new PadButton(v -> owner[0].button(-6,v),(r,ms) -> timers.add(r));
+        AirMouse air = owner[0] = new AirMouse((c,v) -> events.add(c+":"+v),left,right,2,8,true,1);
+        int[] ticks = {0};
+        air.click = () -> ticks[0]++;
+        air.point(.5f,.5f,75,0);
+        air.down(0,0);
+        air.end(true,100);
+        timers.remove(0).run();
+        if (!events.equals(List.of("-16:75","-16:"+(75|Integer.MIN_VALUE),"-16:75")) || ticks[0]!=1)
+            throw new AssertionError("Tap must click at the original aim once");
+        events.clear();
+        air.down(0,0);
+        air.point(.65f,.5f,222,300);
+        air.point(.7f,.5f,333,400);
+        air.move(120,0);
+        air.end(true,500);
+        if (!events.get(0).equals("-16:"+(75|Integer.MIN_VALUE)) ||
+            !events.contains("-16:"+(333|Integer.MIN_VALUE)) || !events.get(events.size()-1).equals("-16:333") ||
+            events.stream().anyMatch(v -> !v.startsWith("-16:")) || ticks[0]!=1)
+            throw new AssertionError("Dragging sent a second pointer, haptic or scroll");
+        events.clear();
+        air.down(0,0);
+        air.hold(1200);
+        air.end(true,1300);
+        timers.remove(0).run();
+        if (!events.equals(List.of("-6:1","-6:0")) || ticks[0]!=2)
+            throw new AssertionError("Long press must right-click once");
+        events.clear();
+        PhoneInput.Sink sink = (code,value) -> events.add(code+":"+value);
+        PadGesture gesture = new PadGesture(sink,2,8,2,new PadModifiers(sink,sink,()->{}),true);
+        air.down(0,0);
+        for (int i=0;i<5;i++) {
+            if (!air.secondFinger()) throw new AssertionError("Repeating a pinch with one finger held was blocked");
+            gesture.beginPinch(100,100,200,100);
+            gesture.move(100,136,200,136);
+            gesture.move(80,140,220,140);
+            gesture.end();
+        }
+        air.end(true,1500);
+        if (events.size()!=5 || events.stream().anyMatch(v -> !v.startsWith("-18:")) || ticks[0]!=2)
+            throw new AssertionError("Zoom leaked plain scrolling, taps or feedback");
+        air.lost();
+        if (!events.get(events.size()-1).equals("-17:0")) throw new AssertionError("Ray remained active on loss");
+    }
+
+    private static void checkAirRegrip() {
+        for (boolean relative : new boolean[]{true,false}) {
+            List<Integer> motion = new ArrayList<>();
+            List<Integer> buttons = new ArrayList<>();
+            PadButton left = new PadButton(buttons::add,(task,delay) -> task.run());
+            PadButton right = new PadButton(buttons::add,(task,delay) -> task.run());
+            AirMouse air = new AirMouse((code,value) -> {
+                if (code != (relative ? -15 : -14)) throw new AssertionError("Wrong pointer protocol");
+                motion.add(value);
+            },left,right,2,8,relative,1);
+            air.aim(.5f,.5f,0);
+            air.aim(.65f,.4f,300);
+            int previous = motion.get(motion.size()-1);
+            motion.clear();
+            air.pause(true);
+            air.aim(-.8f,.9f,650);
+            air.aim(1.8f,.1f,900);
+            air.pause(false);
+            air.aim(.5f,.5f,920);
+            air.aim(.5f,.5f,950);
+            if (!motion.isEmpty() || !buttons.isEmpty()) throw new AssertionError("Pause/release moved or clicked");
+            air.aim(.55f,.5f,1250);
+            if (motion.size()!=1) throw new AssertionError("Fresh aim did not resume");
+            int step = motion.get(0);
+            if (relative ? (step>>16)!=768 || (short)step!=0 :
+                Math.abs((step>>>16)-(previous>>>16)-3277)>1 || (short)step!=(short)previous)
+                throw new AssertionError("Regrip lost cursor offset or speed");
+            air.down(0,0);
+            air.aim(.59f,.5f,1550);
+            air.pause(true);
+            air.pause(true);
+            if (!buttons.equals(List.of(1,0))) throw new AssertionError("Pausing a drag must release exactly once");
         }
     }
 
@@ -420,6 +506,8 @@ public final class PointerSources {
             throw new AssertionError("Remote startup selection did not respect available modes");
         checkTwoFingers();
         checkAirMouse();
+        checkAirRegrip();
+        checkBeamMouse();
         checkPadModifiers();
         checkModifierLocks();
         checkPadClicks();

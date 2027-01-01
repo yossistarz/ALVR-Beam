@@ -109,8 +109,9 @@ function overview() {
   return `<div class="head"><h1>Overview</h1><span class="pill"><span class="dot"></span>${pc.offline?'Unavailable':'Streamer online'}</span></div>
     <div class="hero">${art}<div class="eyebrow">${connected?`Streaming · ${mode}`:mode+' mode'}</div>
       <h2>${connected?'Connected to '+clean(pc.devices.find(d=>d.id===streaming.id)?.name || 'Beam Pro'):clean(pc.heading || 'Ready to connect')}</h2>
-      <p>${connected?clean(pc.stats):'Open ALVR Beam, select this PC and choose Direct or SteamVR.'}</p>
-      <div class="action">${connected?button('stop','Disconnect','button'):mode==='Choose on Beam'?
+      <p>${connected?clean(pc.stats):pc.directOnly?'Open ALVR Beam, select this PC and choose Direct.':'Open ALVR Beam, select this PC and choose Direct or SteamVR.'}</p>
+      <div class="action">${connected?button('stop','Disconnect','button'):pc.directOnly?
+        (mode==='Direct'?'':button('switch','Start Direct')):mode==='Choose on Beam'?
         button('switch','Start Direct')+button('steam','Start SteamVR'):button('switch',`Switch to ${mode==='Direct'?'SteamVR':'Direct'}`)}
       ${button('network','PC details','')}</div>
     </div>
@@ -120,7 +121,8 @@ function overview() {
     <div class="card">${[...available,...fresh].join('') || '<div class="empty">No devices online. Find saved devices in Manage all.</div>'}</div>`;
 }
 function startupSelect() {
-  return `<select aria-label="On startup" data-startup>${['Choose on Beam','Direct','SteamVR'].map(s=>`<option ${s===startup?'selected':''}>${s}</option>`).join('')}</select>`;
+  const choices=pc.directOnly?['Choose on Beam','Direct']:['Choose on Beam','Direct','SteamVR'];
+  return `<select aria-label="On startup" data-startup>${choices.map(s=>`<option ${s===startup?'selected':''}>${s}</option>`).join('')}</select>`;
 }
 function toggle(key,on) {
   return `<button class="toggle" aria-label="${key}" data-act="${key}" aria-pressed="${on}"></button>`;

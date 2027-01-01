@@ -63,7 +63,7 @@ namespace Avtl
         int reportedChecks;
         int lastMicrophone = -1;
         long airSession;
-        Quaternion airCenter;
+        readonly BeamInput.AirAim airAim = new BeamInput.AirAim();
         bool airTracked;
         AndroidJavaClass pc;
 #else
@@ -280,7 +280,7 @@ namespace Avtl
 #endif
         }
 
-        public void UpdateRemote(Alvr stream)
+        public void UpdateRemote(Alvr stream, Quaternion headRotation)
         {
             if (input == null || glassesOnly) return;
 #if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
@@ -303,15 +303,19 @@ namespace Avtl
                 }
                 if (BeamInput.TryBeamRotation(out var direction))
                 {
-                    if (!airTracked) airCenter = direction;
+                    if (!airTracked)
+                    {
+                        airAim.Reset(direction);
+                        input.CenterPointer();
+                    }
                     airTracked = true;
-                    var aim = BeamInput.AirPosition(airCenter,direction);
-                    pc.CallStatic("aim",pad,aim.x,aim.y);
+                    var aim = airAim.Sample(direction);
+                    pc.CallStatic("aim",pad,aim.x,aim.y,input.AirRay(direction,headRotation));
                 }
                 else if (airTracked || pad != airSession)
                 {
                     airTracked = false;
-                    pc.CallStatic("aim",pad,-1f,-1f);
+                    pc.CallStatic("aim",pad,float.NaN,float.NaN,0);
                 }
             }
             airSession = pad;
@@ -338,7 +342,6 @@ namespace Avtl
                         if (!input.Hands && !input.DesktopMode) input.CenterPointer();
                         break;
                     case "center": recenter(); break;
-                    case "steam": input.Dashboard(); break;
                     case "mute": audio(); break;
                     case "mic": stream.SetMicrophone(pc.CallStatic<int>("micDevice")); break;
                     case "micOff": stream.SetMicrophone(0); break;
@@ -476,7 +479,6 @@ namespace Avtl
                 Button("Center Beam", -495, input.CenterPointer, false, 157, 298);
             else Label(panel, "STREAMING", 157, -495, 23, Sky, true, 298);
             inputStatus = Label(panel, input.Status, 0, -393, 30, Color.white, true);
-            Button("SteamVR menu", -293, input.Dashboard, false, -157, 298);
             if (input.SupportsHands)
                 Button(input.Hands ? "Beam pointer" : "Use hands", -293, () =>
                 {
@@ -487,8 +489,8 @@ namespace Avtl
                         inputStatus.text = "Input switch unavailable";
                         inputStatus = null;
                     }
-                }, false, 157, 298);
-            else Button("Center Beam", -293, input.CenterPointer, false, 157, 298);
+                }, false, 0, 298);
+            else Button("Center Beam", -293, input.CenterPointer, false, 0, 298);
 
             var ring = Disc(panel, 444, Sky);
             var pad = Disc(ring.transform, 435, Slate);

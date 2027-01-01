@@ -96,7 +96,7 @@ namespace Avtl
         public DevicePose[] Left { get; private set; }
         public DevicePose[] Right { get; private set; }
         public string Status { get; private set; }
-        Quaternion pointerBase;
+        Quaternion pointerYaw, pointerGrip;
         bool waitForStickRelease;
         long stick, sentStick;
         bool centerPointer = true;
@@ -248,20 +248,36 @@ namespace Avtl
             sendTrigger(hand, down ? 1 : 0);
         }
 
+        public Quaternion BeamOrientation(Quaternion direction, Quaternion headRotation)
+        {
+            if (centerPointer)
+            {
+                // Align heading about gravity, and correct grip tilt on the device
+                // side. A combined world-space tilt would tip the axis of every turn.
+                pointerYaw = Heading(headRotation) * Quaternion.Inverse(Heading(direction));
+                pointerGrip = Quaternion.Inverse(pointerYaw * direction) * headRotation;
+                centerPointer = false;
+            }
+            return pointerYaw * direction * pointerGrip;
+        }
+
         void Point(Quaternion direction, Quaternion headRotation, Vector3 head, float now)
         {
             if (DesktopMode) return;
-            if (centerPointer)
-            {
-                pointerBase = headRotation * Quaternion.Inverse(direction);
-                centerPointer = false;
-            }
-            var aim = pointerBase * direction;
+            var aim = BeamOrientation(direction,headRotation);
             BeamRay = new Pose(head, aim);
             rightAim[0] = DevicePose.BeamPointer(aim, headRotation, head, true, LowPointer);
             RightAim = rightAim;
             SendStick(stick);
             Trigger(1, touch.Sample(true, now));
+        }
+
+        public int AirRay(Quaternion direction, Quaternion headRotation)
+        {
+            var local = Quaternion.Inverse(headRotation) * BeamOrientation(direction,headRotation);
+            var angles = HandAim.Angles(local * Vector3.forward);
+            return (LowPointer ? 1 << 30 : 0) | ((Mathf.RoundToInt(angles.x*64) & 0x7fff) << 15)
+                | (Mathf.RoundToInt(-angles.y*64) & 0x7fff);
         }
 
         public void Sample(Quaternion origin, Vector3 anchor, Quaternion headRotation, Vector3 head)
@@ -331,14 +347,35 @@ namespace Avtl
             return true;
         }
 
-        public static Vector2 AirPosition(Quaternion center, Quaternion current)
+        static Quaternion Heading(Quaternion rotation)
         {
-            var ray = Quaternion.Inverse(center) * current * Vector3.forward;
-            float yaw = Mathf.Atan2(ray.x, ray.z) * Mathf.Rad2Deg;
-            float pitch = Mathf.Asin(Mathf.Clamp(ray.y,-1,1)) * Mathf.Rad2Deg;
-            // Leave enough headroom for fine aiming and wide sweeps before the
-            // phone applies the selected speed and desktop/relative mapping.
-            return new Vector2(Mathf.Clamp01(.5f + yaw / 160), Mathf.Clamp01(.5f - pitch / 90));
+            var forward = Vector3.ProjectOnPlane(rotation * Vector3.forward,Vector3.up);
+            if (forward.sqrMagnitude < .0001f) forward = Vector3.Cross(rotation * Vector3.right,Vector3.up);
+            return Quaternion.LookRotation(forward);
+        }
+
+        public sealed class AirAim
+        {
+            Quaternion yawBase, grip;
+            float previousYaw, totalYaw;
+
+            public void Reset(Quaternion current)
+            {
+                var heading = Heading(current);
+                yawBase = Quaternion.Inverse(heading);
+                grip = Quaternion.Inverse(current) * heading;
+                previousYaw = totalYaw = 0;
+            }
+
+            public Vector2 Sample(Quaternion current)
+            {
+                var angles = HandAim.Angles(yawBase * current * grip * Vector3.forward);
+                totalYaw += Mathf.DeltaAngle(previousYaw,angles.x);
+                previousYaw = angles.x;
+                // Relative movement is unbounded. Only Desktop clamps at its
+                // screen edges, after filtering and any regrip offset.
+                return new Vector2(.5f + totalYaw/160, .5f - angles.y/90);
+            }
         }
 
         Pose? NativeAim(int side, Quaternion origin, Vector3 anchor)

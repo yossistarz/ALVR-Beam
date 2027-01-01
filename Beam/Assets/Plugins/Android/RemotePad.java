@@ -16,6 +16,8 @@ final class RemotePad extends View {
     private final BeamStick stick;
     private final PadGesture gesture;
     private final AirMouse air;
+    private final boolean rayMode;
+    private final Runnable feedback;
     private final String zoomHint;
     final PadModifiers modifiers;
     final PadButton left, right;
@@ -23,21 +25,26 @@ final class RemotePad extends View {
     private float x, y, startX, startY, dx, dy;
     private boolean drag, moved, multiple;
     private final Runnable hold = this::startDrag;
+    private final Runnable scrollStart = this::startScroll;
+    private boolean scrollReady;
 
     RemotePad(PcControls pc, int mode, float zoomGain, boolean wheelZoom, Runnable updateModifiers,
-              boolean airMode, String zoomHint, boolean relativeAir, float airSpeed) {
+              boolean airMode, String zoomHint, boolean relativeAir, float airSpeed, Runnable feedback) {
         super(pc.getContext());
         this.pc = pc;
         this.mode = mode;
         this.zoomHint = zoomHint;
+        this.feedback = feedback;
+        rayMode = airMode && relativeAir && pc.raySupported();
         scale = getResources().getDisplayMetrics().density;
         slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
         stick = new BeamStick(slop,72*scale);
-        modifiers = new PadModifiers(pc::sendPadKey,pc::send,updateModifiers);
-        gesture = new PadGesture(pc::send,scale,slop,zoomGain,wheelZoom ? modifiers : null);
+        modifiers = new PadModifiers(pc::sendPadKey,this::mouseButton,updateModifiers);
+        gesture = new PadGesture(pc::send,scale,slop,zoomGain,wheelZoom ? modifiers : null,wheelZoom && pc.raySupported());
         left = new PadButton(value -> modifiers.button(-5,value),pc::postDelayed);
         right = new PadButton(value -> modifiers.button(-6,value),pc::postDelayed);
         air = airMode ? new AirMouse(pc::send,left,right,scale,slop,relativeAir,airSpeed) : null;
+        if (air != null) air.click = feedback;
         setContentDescription(airMode ? "Air mouse gesture pad. Point to aim. Swipe to scroll. Pinch to zoom. Tap to click. Hold for right click. Hold still and aim the Beam to drag." :
             mode == 0 ? "Slide for right thumbstick. Tap to select. Hold, then slide to use the trigger and stick together." : mode == 1
             ? "Pinch to select" : "Slide to move. Tap to click. Hold still to drag. Slide two fingers horizontally or vertically to scroll. Tap with two fingers to right-click."
@@ -165,32 +172,51 @@ final class RemotePad extends View {
     private final Runnable ready = this::showReady;
     private final Runnable lost = this::stopAim;
 
+    private void mouseButton(int code, int value) {
+        if (air != null) air.button(code,value);
+        else pc.send(code,value);
+    }
+
     private void showReady() { air.ready(); invalidate(); }
+    private void startScroll() {
+        scrollReady = true;
+        if (isPressed() && !multiple) air.move(x,y);
+        invalidate();
+    }
 
     void stopAim() {
+        centerAim();
+        modifiers.reset();
+    }
+
+    void centerAim() {
         if (air == null) return;
         removeCallbacks(lost);
-        air.tracked = false;
-        cancel();
+        finish(false);
+        air.lost();
     }
 
     void pauseAim() {
         removeCallbacks(lost);
         cancel();
+        if (air != null) air.pause(true);
     }
 
     void resumeAim() {
+        if (air != null) air.pause(false);
         if (air != null && air.tracked) postDelayed(lost,400);
+        invalidate();
     }
 
-    void aim(float x, float y) {
+    void aim(float x, float y, int ray) {
         if (air == null) return;
-        if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) { stopAim(); return; }
+        if (!Float.isFinite(x) || !Float.isFinite(y)) { stopAim(); return; }
         removeCallbacks(lost);
         postDelayed(lost,400);
         boolean tracked = air.tracked;
         String status = air.status;
-        air.aim(x,y,SystemClock.uptimeMillis());
+        if (rayMode) air.point(x,y,ray,SystemClock.uptimeMillis());
+        else air.aim(x,y,SystemClock.uptimeMillis());
         if (!tracked || !status.equals(air.status)) invalidate();
     }
 
@@ -202,6 +228,7 @@ final class RemotePad extends View {
     }
 
     private void finish(boolean released) {
+        removeCallbacks(scrollStart);
         removeCallbacks(ready);
         removeCallbacks(hold);
         if (air != null) air.end(released,SystemClock.uptimeMillis());
@@ -225,22 +252,28 @@ final class RemotePad extends View {
     @Override protected void onDetachedFromWindow() {
         removeCallbacks(lost);
         cancel();
+        if (air != null) air.lost();
         super.onDetachedFromWindow();
     }
 
     private boolean airTouch(MotionEvent e) {
-        if (!air.tracked || !pc.connected()) return true;
+        if (!air.tracked || air.paused() || !pc.connected()) return true;
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 setPressed(true);
                 multiple = false;
                 modifiers.pad(true);
-                air.down(e.getX(),e.getY());
+                x = e.getX();
+                y = e.getY();
+                air.down(x,y);
+                scrollReady = false;
+                postDelayed(scrollStart,Math.max(0,e.getDownTime()+85-SystemClock.uptimeMillis()));
                 postDelayed(ready,Math.max(0,e.getDownTime()+250-SystemClock.uptimeMillis()));
                 postDelayed(hold,Math.max(0,e.getDownTime()+600-SystemClock.uptimeMillis()));
                 break;
             case MotionEvent.ACTION_POINTER_DOWN:
                 if (!isPressed()) break;
+                removeCallbacks(scrollStart);
                 removeCallbacks(hold);
                 removeCallbacks(ready);
                 multiple = true;
@@ -250,7 +283,11 @@ final class RemotePad extends View {
                 break;
             case MotionEvent.ACTION_MOVE:
                 if (!isPressed()) break;
-                if (!multiple) air.move(e.getX(),e.getY());
+                if (!multiple) {
+                    x = e.getX();
+                    y = e.getY();
+                    if (scrollReady) air.move(x,y);
+                }
                 else if (e.getPointerCount() == 2) {
                     gesture.move(e.getX(0),e.getY(0),e.getX(1),e.getY(1));
                     if (gesture.zoomPercent() != 0) air.status = "Zoom "+gesture.zoomPercent()+"%";
@@ -357,9 +394,13 @@ final class RemotePad extends View {
             case MotionEvent.ACTION_UP:
                 if (mode == 0 && isPressed()) stick.move(e.getX(),e.getY());
                 if (mode == 2 && isPressed() && !drag && !moved && !left.held() && !right.held()) {
-                    if (!multiple) left.tap(SystemClock.uptimeMillis());
-                    else if (gesture.rightTap(e.getX(),e.getY(),e.getEventTime()-e.getDownTime()))
+                    if (!multiple) {
+                        left.tap(SystemClock.uptimeMillis());
+                        feedback.run();
+                    } else if (gesture.rightTap(e.getX(),e.getY(),e.getEventTime()-e.getDownTime())) {
                         right.tap(SystemClock.uptimeMillis());
+                        feedback.run();
+                    }
                 }
                 finish(true);
                 break;

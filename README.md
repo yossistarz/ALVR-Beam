@@ -6,9 +6,11 @@ See the [Direct architecture and roadmap](docs/direct-architecture.md) for the P
 
 ## Install a release
 
-Download the Windows ZIP and ARM64 APK from [Releases](https://github.com/yossistarz/ALVR-Beam/releases/latest). Extract the entire ZIP to a new folder, install the [x64 .NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0), and run `AVTL.Streamer.exe`. Install the APK on the Beam Pro and open it through MyGlasses. Keep the devices on a trusted LAN.
+Download the Windows ZIP and Android ARM64 APK from [Releases](https://github.com/yossistarz/ALVR-Beam/releases/latest). Choose **win-x64** for Intel/AMD PCs or **win-arm64** for Windows 11 on Snapdragon when available. Extract the entire ZIP to a new folder and run `AVTL.Streamer.exe`. Never combine files from the two builds. Self-contained builds include .NET; framework-dependent x64 builds require the [x64 .NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0). Install the APK on the Beam Pro and open it through MyGlasses. Keep the devices on a trusted LAN.
 
-Starting with V0.13.0 the ZIP includes both modes. For **Direct**, exit SteamVR and other ALVR servers. In Windows AR Space, set `"hmdProviderType": 5` (Auto) or `6` (Beam Direct) in `settings.json` and restart the app. No SteamVR installation is required for Direct. Releases through V0.14.3 select the mode on Windows; the PC menu below requires both updated applications.
+The combined x64 ZIP includes both modes. **Windows ARM64 is experimental and Direct-only**; the pinned SteamVR driver is x64. For **Direct**, exit SteamVR and other ALVR servers. In Windows AR Space, set `"hmdProviderType": 5` (Auto) or `6` (Beam Direct) in `settings.json` and restart the app. No SteamVR installation is required for Direct. Releases through V0.14.3 select the mode on Windows; the PC menu below requires both updated applications.
+
+If the Streamer window stays blank or exits, check `%LOCALAPPDATA%\AVTL\startup-arm64.txt` on ARM64 before restarting. It contains only the last startup stage. Run `.\AVTL.Streamer.exe --basic-ui --auto` from the extracted folder to bypass WebView2 and start without a saved backend. The Streamer does not probe video hardware until a client connects.
 
 ## Build on Windows
 
@@ -24,7 +26,20 @@ run.bat
 
 `setup.bat` initializes ALVR and OpenVR, prepares a patched working copy, installs local Rust tools under `.deps`, and prompts before downloading [XREAL SDK 3.1.0](https://developer.xreal.com/download/). You can supply your licensed archive as `.deps\com.xreal.xr.tar.gz` instead. Close the Unity project and companion before building. The first build downloads dependencies and takes longer. For a nonstandard Unity installation, pass `-Editor "D:\path\to\Editor"` to setup and build.
 
-## Direct mode (experimental, Windows x64)
+For changes to pointing or 6DoF, run `pwsh -File .\Tests\Run.ps1 -WindowsArProject 'C:\path\to\AR-Beam'` with the matching Windows AR Space checkout. This runs phone orientation, hand-filter, Air mouse and repeated-pinch replays, then the isolated Windows scene tests including WALK01–07. It needs no live headset, pairing or device installation. Without `-WindowsArProject`, the phone-side replays still run.
+
+## Direct mode (experimental, Windows x64 and ARM64)
+
+To cross-build the ARM64 Streamer on the x64 development PC, install the Windows 11 SDK, Go 1.27.5 and LLVM-MinGW (UCRT, with `aarch64-w64-mingw32-clang` on PATH). After setup, extract a static [FFmpeg winarm64 GPL build](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases) and run:
+
+```powershell
+$env:CARGO_HOME = "$PWD\.deps\cargo"
+$env:RUSTUP_HOME = "$PWD\.deps\rustup"
+& "$env:CARGO_HOME\bin\rustup.exe" target add aarch64-pc-windows-gnullvm --toolchain 1.88.0
+.\Streamer\Build.ps1 -Architecture arm64 -FFmpegDirectory 'C:\path\to\extracted-ffmpeg'
+```
+
+Output: `Build\Windows-arm64`. The Streamer, ALVR Direct core, networking, audio, Direct Dashboard and FFmpeg all run natively. On Snapdragon, **Auto** checks Media Foundation hardware H.264 at the requested stereo size and refresh rate. If the probe fails it uses x264 on the CPU, which may need a lower resolution or frame rate. Explicit `h264_mf` and `libx264` choices skip this probe. The separate Windows AR Space Unity player is not part of this ZIP.
 
 **Encrypted Direct (experimental):** The native adapter build downloads the
 checksum-pinned [SDK v1.1.0 source archive](https://github.com/yossistarz/UdpWholePunchSdk/releases/tag/v1.1.0).
@@ -181,9 +196,9 @@ In **3DoF**, **Neck compensation** estimates how your eyes move when you turn or
 - **Touchpad clicks:** Tap with one finger for left-click or two fingers for right-click. Slide to move, or hold still for 200 ms until **Left button held** appears and then slide to drag. The separate **Left click** and **Right click** buttons press immediately and stay down while held. Quick clicks last about 80 ms so apps that poll once per frame can detect them.
 - **Touchpad scrolling:** Slide two fingers horizontally or vertically. The first clear motion chooses the axis until you lift.
 - **Air mouse:** Tap the arrow on Touchpad and choose **Air mouse**. Tap the pad to left-click, hold still for 600 ms to right-click, or keep your finger down and move the **Beam** to drag. Lift to drop. One finger scrolls horizontally or vertically; two fingers pinch to zoom. The arrow switches back to **Trackpad**. The phone remembers the selection. Update both the APK and Streamer for Air mouse; it uses the same paired PC input connection as Touchpad, not SteamVR triggers.
-- **Settings → Air mouse:** Choose sensitivity (0.25×–2×). **Windows AR Space** (default) sends movement relative to the last aim, so **Center Air Mouse** resets your neutral grip without moving the cursor. **Desktop** maps aim to the primary Windows display and centers the cursor when you reset.
-- For window-relative calibration use the updated APK, Streamer and Windows AR Space together in Direct mode. At **1×**, cursor travel follows the Beam's angular movement across the focused surface rather than a fixed pixel scale. Older producers use relative mouse counts.
-- **Pinch zoom:** Spread two fingers to zoom in or pinch to zoom out. **Settings → Pinch zoom** changes the mode and sensitivity (0.5×–3×) globally. **Native** (default, 2×) uses Windows Precision Touchpad gestures with the updated companion, falling back to Ctrl + wheel on unsupported Windows builds. **Fine Ctrl + wheel** holds Ctrl for the pinch and sends small wheel increments. Some apps round those increments to full steps. Lift before switching gestures.
+- **Settings → Air mouse:** **Windows AR Space** (default) aims like Beam on matching Direct builds of the APK, Streamer and Windows AR Space. **Center Air Mouse** aligns your current grip with your view. A glow grows wider and warmer as you point farther outside the focused window. Older Streamers use relative movement. **Desktop** maps aim to the primary Windows display with adjustable sensitivity.
+- **Settings → Haptic feedback:** Toggle gentle feedback on centering and mouse clicks. The bottom row controls view recentering, speaker and microphone. Choose the streaming backend from the PC menu.
+- **Pinch zoom:** Spread two fingers to zoom in or pinch to zoom out. **Settings → Pinch zoom** changes the mode and sensitivity (0.5×–3×) globally. **Native** (default, 2×) uses Windows Precision Touchpad gestures with the updated companion, falling back to Ctrl + wheel on unsupported Windows builds. **Fine Ctrl + wheel** sends small zoom increments with Ctrl. Some apps round those increments to full steps. In Air mouse, scrolling uses one finger only.
 - **Touchpad modifiers:** Tap Ctrl, Shift, Alt or Win for one gesture, hold for multiple gestures, or swipe down on a key to lock it. Temporary modifiers are orange. Locked keys are green with a padlock. Tap the same key to unlock it without changing the others. Leaving Touchpad, losing focus or disconnecting releases all locks.
 - **Keyboard arrows:** Tap ← ↑ ↓ → beside **Done** to navigate on the PC. Select a modifier first for shortcuts such as Ctrl+Left or Shift+Right.
 

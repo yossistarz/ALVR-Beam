@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -14,6 +15,7 @@ namespace Avtl;
 
 public partial class StreamerWindow : Window
 {
+    private static readonly bool Arm64 = RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
     private readonly CancellationTokenSource stop = new();
     private static readonly string ManualVideo = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AVTL","manual-video");
@@ -42,8 +44,40 @@ public partial class StreamerWindow : Window
     private static readonly JsonSerializerOptions LinkJson = new() { IncludeFields = true };
     private Task? inputTask;
     private readonly System.Windows.Threading.DispatcherTimer sceneTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
+
+    // A native startup crash can bypass managed exception handling. Keep only
+    // the last fixed stage, never device, network or pairing data.
+    private static void StartupStage(string stage)
+    {
+        if (!Arm64) return;
+        try
+        {
+            Directory.CreateDirectory(PanelFolder);
+            File.WriteAllText(Path.Combine(PanelFolder,"startup-arm64.txt"),stage);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
     [STAThread]
     public static void Main(string[] args)
+    {
+        try
+        {
+            if (Arm64 || args.Contains("--basic-ui"))
+                RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
+            RunStreamer(args);
+        }
+        catch (Exception ex)
+        {
+            // Do not expose exception messages containing input, pairing data or user paths.
+            MessageBox.Show($"Streamer stopped ({RuntimeInformation.ProcessArchitecture}): " +
+                $"{ex.GetType().Name} 0x{ex.HResult:X8}.\nTry AVTL.Streamer.exe --basic-ui --auto.",
+                "ALVR Beam", MessageBoxButton.OK, MessageBoxImage.Error);
+            Environment.ExitCode = 1;
+        }
+    }
+
+    private static void RunStreamer(string[] args)
     {
         using var instance = new Mutex(true,@"Local\ALVRBeam.Streamer",out bool owner);
         if (!owner || IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(p => p.Port == Discovery.Port))
@@ -51,6 +85,7 @@ public partial class StreamerWindow : Window
             MessageBox.Show("Close the other Streamer before switching modes.","ALVR Beam");
             return;
         }
+        StartupStage("Opening window");
         var application = new Application();
         var window = new StreamerWindow(args);
         application.Run(window);
@@ -75,6 +110,7 @@ public partial class StreamerWindow : Window
 
     private async void SwitchMode(object sender, RoutedEventArgs e)
     {
+        if (Arm64 && direct) return;
         if (!direct && DirectBlocked())
         {
             Notice.Text = "Exit SteamVR and the ALVR server before switching to Direct.";
@@ -121,7 +157,12 @@ public partial class StreamerWindow : Window
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         { Notice.Text = "Cannot read the startup preference."; }
-        initial = args.Contains("--direct") ? PcMenuState.Direct : args.Contains("--steamvr") ? PcMenuState.Steam :
+        if (Arm64)
+        {
+            StartupMode.Items.RemoveAt(PcMenuState.Steam);
+            if (saved == PcMenuState.Steam) saved = 0;
+        }
+        initial = args.Contains("--direct") ? PcMenuState.Direct : !Arm64 && args.Contains("--steamvr") ? PcMenuState.Steam :
             args.Contains("--auto") ? 0 : saved;
         loadingStartup = true;
         StartupMode.SelectedIndex = saved;
@@ -156,6 +197,8 @@ public partial class StreamerWindow : Window
             link?.Enable(enabled) == true);
         input.Wearing += state => exchange.SetWearing(state);
         input.SpatialAim = (x,y) => exchange.TryTurn(x,y);
+        input.DirectActive = () => exchange.Direct;
+        input.AirRay = sample => exchange.SetAirRay(sample);
         input.Menu.Request = (command, token) =>
             Dispatcher.InvokeAsync(() => MenuRequest(command, token)).Task.Unwrap();
         input.Menu.Approval += code => Dispatcher.InvokeAsync(() =>
@@ -176,8 +219,8 @@ public partial class StreamerWindow : Window
         host.Clients += Refresh;
         host.Metrics += input.SetTiming;
         host.Metrics += m => Statistics.Text = $"{m.Fps} fps     /     {m.Latency:F1} ms total latency     /     {m.Mbps:F1} Mbps";
-        Loaded += Start;
-        Loaded += OpenPanel;
+        ContentRendered += Start;
+        if (!args.Contains("--basic-ui")) ContentRendered += OpenPanel;
         NetworkChange.NetworkAddressChanged += AddressChanged;
         Closing += async (_, args) =>
         {
@@ -216,8 +259,10 @@ public partial class StreamerWindow : Window
         catch (NetworkInformationException) { Details.Text += "\nNetwork addresses unavailable"; }
     }
 
-    private async void Start(object sender, RoutedEventArgs args)
+    private async void Start(object? sender, EventArgs args)
     {
+        ContentRendered -= Start;
+        StartupStage("Loading PC identity");
         try
         {
             using var certificate = PcIdentity.Load();
@@ -229,11 +274,14 @@ public partial class StreamerWindow : Window
         }
         ShowHost();
         Ready();
+        StartupStage("Starting Direct networking");
         StartLink();
+        StartupStage("Starting discovery and PC input");
         var discovery = Discover();
         inputTask = ServeInput();
-        int choice = initial == 0 && SteamRunning() ? PcMenuState.Steam : initial;
+        int choice = !Arm64 && initial == 0 && SteamRunning() ? PcMenuState.Steam : initial;
         if (choice != 0) await Activate(choice, false);
+        StartupStage("Basic controls ready");
         try { await Task.WhenAll(discovery, inputTask); }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
     }
@@ -259,7 +307,7 @@ public partial class StreamerWindow : Window
             host.RegisterMedia = link.RegisterMedia;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException
-            or DllNotFoundException or EntryPointNotFoundException or InvalidOperationException)
+            or DllNotFoundException or BadImageFormatException or EntryPointNotFoundException or InvalidOperationException)
         {
             Notice.Text = "Encrypted Direct unavailable. Check direct-link.json and the SDK installation.";
         }
@@ -339,16 +387,17 @@ public partial class StreamerWindow : Window
         Heading.Text = "Ready to connect";
         Detail.Text = "Connect from the Beam, then choose a mode. No video backend is required yet.";
         Compatibility.Visibility = PacketOptions.Visibility = Visibility.Collapsed;
-        DirectApp.Visibility = SteamButton.Visibility = Visibility.Visible;
+        DirectApp.Visibility = Visibility.Visible;
+        SteamButton.Visibility = Arm64 ? Visibility.Collapsed : Visibility.Visible;
         SwitchButton.Content = "Start Direct";
         PublishStatus();
     }
 
     private PcMenuState Options()
     {
-        bool steamRunning = SteamRunning();
+        bool steamRunning = !Arm64 && SteamRunning();
         using var steam = Microsoft.Win32.Registry.ClassesRoot.OpenSubKey(@"steam\shell\open\command");
-        bool canSteam = steamRunning || steam != null;
+        bool canSteam = !Arm64 && (steamRunning || steam != null);
         bool hasCore = File.Exists(Path.Combine(AppContext.BaseDirectory,"beam_server_core.dll"));
         bool canDirect = hasCore && (direct || !DirectBlocked());
         return new PcMenuState {
@@ -360,7 +409,7 @@ public partial class StreamerWindow : Window
             message = changing || occupied || launching ? "PC busy. Waiting for the session to finish." :
                 !hasCore ? "Direct is not installed on this PC." :
                 !canDirect ? "Exit SteamVR and other ALVR servers on the PC to use Direct." :
-                !canSteam ? "SteamVR is unavailable on this PC." : ""
+                !canSteam && !Arm64 ? "SteamVR is unavailable on this PC." : ""
         };
     }
 
@@ -400,6 +449,7 @@ public partial class StreamerWindow : Window
 
     private async Task<bool> Activate(int mode, bool launchSteam)
     {
+        if (Arm64 && mode == PcMenuState.Steam) return false;
         if (changing || stop.IsCancellationRequested) return false;
         if (mode == PcMenuState.Direct && !direct && DirectBlocked())
         {
@@ -440,6 +490,7 @@ public partial class StreamerWindow : Window
                 Compatibility.Visibility = SteamButton.Visibility = direct ? Visibility.Collapsed : Visibility.Visible;
                 DirectApp.Visibility = PacketOptions.Visibility = direct ? Visibility.Visible : Visibility.Collapsed;
                 SwitchButton.Content = direct ? "Switch to SteamVR" : "Switch to Direct";
+                SwitchButton.Visibility = Arm64 ? Visibility.Collapsed : Visibility.Visible;
                 Heading.Text = direct ? "Starting Direct" : "Waiting for SteamVR";
                 Detail.Text = "";
                 Notice.Text = "";
@@ -765,6 +816,7 @@ public partial class StreamerWindow : Window
     private async void Dashboard(object sender, RoutedEventArgs e)
     {
         if (openingDashboard || changing) return;
+        if (Arm64 && !direct) { Notify("Start Direct before opening its dashboard."); return; }
         openingDashboard = true;
         bool forDirect = direct;
         string file = direct ? Path.Combine(AppContext.BaseDirectory,"Beam Dashboard.exe") :
