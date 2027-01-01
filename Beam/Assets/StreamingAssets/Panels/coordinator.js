@@ -21,14 +21,15 @@ function serviceRow(side) {
   }
 }
 
-function configureService(side,exampleHost,demo=false) {
+function configureService(side,exampleHost='',demo=false) {
   const m=models[side],current=m.coordinator;
-  let enabled=!!current || demo,timer,verified='';
+  const initial=current || (m.native?'':exampleHost);
+  let enabled=!!current || (!m.native && demo),timer,verified='';
   show(side,serviceTitle,`Find paired devices outside your local network. Use the same service on your PC and Beam.
     <div class="service-switch"><b>Use service</b>
       <button class="toggle" aria-label="Use service" aria-pressed="${enabled}"></button></div>
     <div class="endpoint"><label>Service URL<input type="url" maxlength="512" autocomplete="off" spellcheck="false"
-      placeholder="${exampleHost}" value="${clean(current || exampleHost)}"></label>
+      placeholder="Enter an HTTPS URL" value="${clean(initial)}"></label>
       <div class="health" role="status" aria-live="polite"></div>
       <button class="retry">Test again</button></div>
     <p class="service-info">For connection setup only. <b>Video stays direct.</b></p>`,'Save');

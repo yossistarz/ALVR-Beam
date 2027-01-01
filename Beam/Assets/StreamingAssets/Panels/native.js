@@ -164,7 +164,7 @@ root.addEventListener('click',e=>{
     return;
   }
   switch(command) {
-    case 'coordinator':serviceDialog(side,'');break;
+    case 'coordinator':serviceDialog(side);break;
     case 'device':model.detailParent=model.page;model.id=arg;navigate('detail');break;
     case 'Devices':
       if(side==='phone' && model.page==='detail')navigateBack();

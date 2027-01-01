@@ -215,20 +215,44 @@ internal sealed class DirectEncoder : IDisposable
     // A pipe encoder cannot be reconfigured in place. Drain the old stream
     // before the next IDR so queued stamps and their depth remain paired.
     internal sealed class FixedRate(string executable,int width,int height,int fps,string encoder,
-        Action<long,byte[],bool,byte[]?> output,int adapter) : IDisposable
+        Action<long,byte[],bool,byte[]?> output,int adapter, bool allowCpuFallback=false,
+        Action<string>? diagnostic=null) : IDisposable
     {
         private DirectEncoder? current;
         private int bitrate;
+        internal string Codec { get; private set; } = encoder;
 
         public void Submit(long stamp,byte[] rgba,CancellationToken token,int bps,bool waiting=false)
         {
-            if (current == null || bitrate != bps)
+            while (true)
             {
-                current?.Dispose();
-                current = new DirectEncoder(executable,width,height,fps,encoder,output,bps,adapter);
-                bitrate = bps;
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    if (current == null || bitrate != bps)
+                    {
+                        current?.Dispose();
+                        current = null;
+                        diagnostic?.Invoke($"Starting {Codec}, {width}x{height}, {fps} Hz, {bps} bps");
+                        current = new DirectEncoder(executable,width,height,fps,Codec,output,bps,adapter,diagnostic);
+                        bitrate = bps;
+                    }
+                    current.Submit(stamp,rgba,token,waiting);
+                    return;
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or System.ComponentModel.Win32Exception)
+                {
+                    var failed = current;
+                    current = null;
+                    failed?.Abort();
+                    token.ThrowIfCancellationRequested();
+                    diagnostic?.Invoke($"{Codec} failed: {failed?.Failure ?? "launch error"} (0x{ex.HResult:X8})");
+                    if (!allowCpuFallback || Codec != "h264_mf") throw;
+                    // The new encoder starts with its own SPS, PPS and IDR. Never
+                    // replay queued stamps from a failed asynchronous hardware pipe.
+                    Codec = "libx264";
+                }
             }
-            current.Submit(stamp,rgba,token,waiting);
         }
 
         public void Dispose() => current?.Dispose();
@@ -239,7 +263,11 @@ internal sealed class DirectEncoder : IDisposable
     private readonly SemaphoreSlim slots = new(6,6);
     private readonly Task reader;
     private readonly Task<string> errors;
+    private readonly int startupTimeout;
     private bool closed;
+    private string failure = "pipe failure";
+    private volatile bool aborted;
+    internal string Failure => failure;
 
     internal static (string Device,string Filter,string Codec) Options(string encoder,int adapter)
     {
@@ -255,16 +283,15 @@ internal sealed class DirectEncoder : IDisposable
         };
     }
 
-    internal static string ArmBackend(string requested,Func<bool> hardwareAvailable)
+    internal static (string Codec,bool RetryOnCpu) ArmBackend(string requested)
     {
         // A profile carried over from an NVIDIA PC must not select an x64 plug-in.
-        if (requested is "h264_mf" or "libx264") return requested;
-        return hardwareAvailable() ? "h264_mf" : "libx264";
+        return requested is "h264_mf" or "libx264" ? (requested,false) : ("h264_mf",true);
     }
 
-    internal static bool Probe(string executable,DirectGpu? gpu,int width,int height,int fps,int mbps)
+    internal static bool Probe(string executable,DirectGpu gpu,int width,int height,int fps,int mbps)
     {
-        var (device,filter,codec) = Options(gpu?.Codec ?? "h264_mf",gpu?.Index ?? -1);
+        var (device,filter,codec) = Options(gpu.Codec,gpu.Index);
         using var probe = Process.Start(new ProcessStartInfo(executable,
             $"-nostdin -loglevel error {device} -f lavfi -i color=s={width}x{height}:r={fps} " +
             $"-frames:v 3 -vf {filter} -c:v {codec} -bf 0 -b:v {mbps}M -bsf:v h264_metadata=aud=insert -f null -") {
@@ -277,9 +304,12 @@ internal sealed class DirectEncoder : IDisposable
     }
 
     public DirectEncoder(string executable, int width, int height, int fps, string encoder,
-        Action<long,byte[],bool,byte[]?> output,int bps = 30_000_000,int adapter = -1)
+        Action<long,byte[],bool,byte[]?> output,int bps = 30_000_000,int adapter = -1,Action<string>? diagnostic=null)
     {
         var (device,filter,codec) = Options(encoder,adapter);
+        startupTimeout = diagnostic != null && encoder == "h264_mf" ? 1000 : 3000;
+        if (encoder == "h264_mf" && RuntimeInformation.ProcessArchitecture == Architecture.Arm64)
+            codec += " -flags +low_delay";
         var info = new ProcessStartInfo(executable,
             $"-nostdin -loglevel error {device} -probesize 32 -analyzeduration 0 -filter_threads 2 -f rawvideo -pixel_format rgba -video_size {width}x{height} -framerate {fps} " +
             $"-i pipe:0 -an -vf {filter} -c:v {codec} -bf 0 -g {Math.Max(1,fps/2)} -b:v {bps} " +
@@ -290,9 +320,21 @@ internal sealed class DirectEncoder : IDisposable
         process = Process.Start(info) ?? throw new IOException("Cannot start FFmpeg.");
         errors = process.StandardError.ReadToEndAsync();
         reader = Task.Run(async () => {
+            bool first = true;
             var parser = new AccessUnits((bytes,idr,config) => {
+                if (aborted) return;
                 if (!stamps.TryDequeue(out var submitted)) throw new InvalidDataException("Direct frame timing mismatch.");
                 slots.Release();
+                if (first && diagnostic != null)
+                {
+                    first = false;
+                    if (!idr || config == null)
+                    {
+                        failure = "missing initial IDR or decoder configuration";
+                        throw new InvalidDataException("Encoder did not provide an initial H.264 keyframe and configuration.");
+                    }
+                    diagnostic($"{encoder} first IDR and decoder configuration received");
+                }
                 output(submitted.stamp,submitted.waiting ? DirectFrameClock.MarkWaiting(bytes) : bytes,idr,config);
             });
             byte[] buffer = new byte[64 * 1024];
@@ -306,14 +348,38 @@ internal sealed class DirectEncoder : IDisposable
     public void Submit(long stamp, byte[] rgba, CancellationToken token, bool waiting=false)
     {
         if (reader.IsFaulted) reader.GetAwaiter().GetResult();
-        if (process.HasExited) throw new IOException("Direct encoder exited: " + errors.GetAwaiter().GetResult().Trim());
+        if (process.HasExited) throw new IOException($"Direct encoder exited ({process.ExitCode}).");
         // Backpressure the producer instead of building a queue of obsolete desktop frames.
-        if (!slots.Wait(3000,token)) throw new IOException("Encoder is not emitting low-latency H.264 frames.");
+        if (!slots.Wait(startupTimeout,token))
+        {
+            failure = "no low-latency H.264 output";
+            throw new IOException("Encoder is not emitting low-latency H.264 frames.");
+        }
         stamps.Enqueue((stamp,waiting));
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
-        cancel.CancelAfter(3000);
-        using var timeout = cancel.Token.Register(Stop);
+        cancel.CancelAfter(startupTimeout);
+        using var timeout = cancel.Token.Register(() => { failure = "input write timeout"; Stop(); });
         process.StandardInput.BaseStream.Write(rgba);
+    }
+
+    private void Abort()
+    {
+        if (closed) return;
+        aborted = true;
+        if (process.HasExited) failure = $"exit {process.ExitCode}";
+        Stop();
+        try { Dispose(); }
+        catch (Exception e) when (e is IOException or InvalidDataException) { }
+        // FFmpeg can include local paths and command arguments. Report only
+        // recognized categories, not its stderr or the source exception text.
+        if (errors.IsCompletedSuccessfully)
+            foreach (var reason in new[] { "unknown encoder", "not supported", "invalid argument",
+                "error initializing", "error while opening encoder", "no device", "invalid data" })
+                if (errors.Result.Contains(reason,StringComparison.OrdinalIgnoreCase))
+                {
+                    failure += ", " + reason;
+                    break;
+                }
     }
 
     private void Stop()

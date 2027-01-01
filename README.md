@@ -39,7 +39,7 @@ $env:RUSTUP_HOME = "$PWD\.deps\rustup"
 .\Streamer\Build.ps1 -Architecture arm64 -FFmpegDirectory 'C:\path\to\extracted-ffmpeg'
 ```
 
-Output: `Build\Windows-arm64`. The Streamer, ALVR Direct core, networking, audio, Direct Dashboard and FFmpeg all run natively. On Snapdragon, **Auto** checks Media Foundation hardware H.264 at the requested stereo size and refresh rate. If the probe fails it uses x264 on the CPU, which may need a lower resolution or frame rate. Explicit `h264_mf` and `libx264` choices skip this probe. The separate Windows AR Space Unity player is not part of this ZIP.
+Output: `Build\Windows-arm64`. The Streamer, ALVR Direct core, networking, audio, Direct Dashboard and FFmpeg all run natively. On Snapdragon, **Auto** starts Media Foundation hardware H.264 on the live frame pipe. If it exits, stalls or fails to deliver the initial keyframe and configuration, Auto retries with x264 on the CPU, which may need a lower resolution or frame rate. Explicit `h264_mf` and `libx264` choices disable automatic fallback. `%LOCALAPPDATA%\AVTL\Direct\encoder.log` records the latest ARM64 encoder startup, first keyframe and categorized errors without raw FFmpeg output, network settings or device identities. The separate Windows AR Space Unity player is not part of this ZIP.
 
 **Encrypted Direct (experimental):** The native adapter build downloads the
 checksum-pinned [SDK v1.1.0 source archive](https://github.com/yossistarz/UdpWholePunchSdk/releases/tag/v1.1.0).

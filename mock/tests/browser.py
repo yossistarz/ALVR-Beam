@@ -148,7 +148,11 @@ class Preview(unittest.TestCase):
             self.load_panel(phone)
             self.press(self.page, "Manage" if phone else "Settings")
             self.page.get_by_role("button", name="Remote coordinator service").click()
+            expect(self.page.get_by_role("button", name="Use service")).to_have_attribute("aria-pressed", "false")
             self.press(self.page, "Use service")
+            expect(self.page.get_by_label("Service URL")).to_have_value("")
+            self.page.clock.run_for(550)
+            self.assertEqual(self.page.evaluate("commands.filter(x=>x.action==='checkService').length"),0)
             if phone:
                 self.assertEqual(self.page.evaluate("commands.at(-1).action"),"suggestions")
                 self.page.evaluate("""receive({lookupId:commands.at(-1).id,choices:[
@@ -161,6 +165,7 @@ class Preview(unittest.TestCase):
                 expect(self.page.locator(".verified-source")).to_contain_text("First PC, Other PC")
             else:
                 expect(self.page.locator(".setup-tip")).to_contain_text("Set up your Beam too")
+                self.page.get_by_label("Service URL").fill("https://first.example.org")
             self.page.clock.run_for(550)
             first = self.page.evaluate("commands.at(-1)")
             self.assertEqual(first['action'], 'checkService')

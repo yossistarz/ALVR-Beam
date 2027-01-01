@@ -8,13 +8,12 @@ namespace Avtl;
 public class DirectTests
 {
     [Theory]
-    [InlineData("auto",true,"h264_mf")]
-    [InlineData("auto",false,"libx264")]
-    [InlineData("native",true,"h264_mf")]
-    [InlineData("h264_nvenc",false,"libx264")]
-    public void ArmDirectProbesMediaFoundationInsteadOfLoadingNvenc(string saved,bool available,string expected)
+    [InlineData("auto")]
+    [InlineData("native")]
+    [InlineData("h264_nvenc")]
+    public void ArmDirectUsesMediaFoundationInsteadOfLoadingNvenc(string saved)
     {
-        Assert.Equal(expected,DirectEncoder.ArmBackend(saved,() => available));
+        Assert.Equal(("h264_mf",true),DirectEncoder.ArmBackend(saved));
     }
 
     [Theory]
@@ -22,7 +21,39 @@ public class DirectTests
     [InlineData("libx264")]
     public void ArmDirectRespectsExplicitEncoderWithoutProbing(string encoder)
     {
-        Assert.Equal(encoder,DirectEncoder.ArmBackend(encoder,() => throw new Exception("Unexpected probe")));
+        Assert.Equal((encoder,false),DirectEncoder.ArmBackend(encoder));
+    }
+
+    [Fact]
+    public void ArmAutoRetriesTheLiveFrameOnCpuAfterHardwarePipeExits()
+    {
+        string? exe = Environment.GetEnvironmentVariable("BEAM_TEST_FFMPEG");
+        if (string.IsNullOrEmpty(exe) || !OperatingSystem.IsWindows()) return;
+        var frames = new List<(long stamp,bool key,int config)>();
+        var diagnostics = new List<string>();
+        var pixels = new byte[1280*720*4];
+        using (var pipe = new DirectEncoder.FixedRate(exe,1280,720,60,"h264_mf",
+            (stamp,_,key,config) => frames.Add((stamp,key,config?.Length ?? 0)),-1,true,diagnostics.Add))
+        {
+            pipe.Submit(1,pixels,CancellationToken.None,10_000_000);
+            if (pipe.Codec == "h264_mf")
+            {
+                // EOF makes only this test's FFmpeg process exit, without killing a live Streamer.
+                const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.NonPublic;
+                var worker = typeof(DirectEncoder.FixedRate).GetField("current",flags)!.GetValue(pipe);
+                var child = (Process)typeof(DirectEncoder).GetField("process",flags)!.GetValue(worker)!;
+                child.StandardInput.Close();
+                Assert.True(child.WaitForExit(5000));
+            }
+            for (int i=2;i<=10;i++) pipe.Submit(i,pixels,CancellationToken.None,10_000_000);
+            Assert.Equal("libx264",pipe.Codec);
+        }
+        Assert.Single(diagnostics,s => s.StartsWith("Starting libx264"));
+        Assert.Contains(diagnostics,s => s.StartsWith("libx264 first IDR"));
+        Assert.DoesNotContain(diagnostics,s => s.Contains(exe));
+        Assert.Equal(Enumerable.Range(2,9).Select(i => (long)i),frames.Where(f => f.stamp>=2).Select(f => f.stamp));
+        Assert.True(frames.First().key && frames.First().config>0);
     }
 
     [Fact]

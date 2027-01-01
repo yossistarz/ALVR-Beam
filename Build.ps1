@@ -17,6 +17,7 @@ if (@($Replay,$MotionReplay,$DepthHD,$ForwardDepth | Where-Object { $_.IsPresent
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 Set-Location $PSScriptRoot
+& .\Tests\VerifyPanelEndpoints.ps1
 $sdk = '.deps\com.xreal.xr.tar.gz'
 if (!(Test-Path $sdk) -or (Get-FileHash $sdk).Hash -ne 'FD7D0FCE103712E7ACC85BFCBB8B127007E1D84F64596EFB6C11580BEA058D90') {
     throw "Accept XREAL's terms at https://developer.xreal.com/download/ and save SDK 3.1.0 as $sdk"

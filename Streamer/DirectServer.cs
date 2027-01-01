@@ -353,16 +353,28 @@ internal sealed class DirectServer(BeamExchange exchange, string? ffmpeg, string
         DirectNvenc? opened = null;
         DirectGpu? adapter = null;
         bool arm = RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
+        string encoderLog = Path.ChangeExtension(encoderFile,"log");
+        void Diagnostic(string status,bool start=false)
+        {
+            if (!arm) return;
+            try
+            {
+                using var log = new StreamWriter(encoderLog,append:!start);
+                log.WriteLine($"{DateTime.UtcNow:O} {status}");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
         int choice = arm ? 0 : adapterChoice();
         var settings = DirectEncoderSettings.Load(encoderFile);
         // Explicit DXGI selections take precedence over unpinned FFmpeg backends.
         string backend = choice != 0 ? "auto" : encoder == "auto" ? settings.Backend : encoder;
-        if (arm && ffmpeg != null)
+        bool armAuto = false;
+        if (arm)
         {
-            backend = DirectEncoder.ArmBackend(backend,
-                () => DirectEncoder.Probe(ffmpeg,null,width*2,height,hz,mbps));
-            if (backend == "libx264" && encoder == "auto" && settings.Backend != "libx264")
-                notice("Hardware H.264 unavailable at this resolution and refresh rate. Using CPU encoding.");
+            // Probe the live pipe: a short lavfi test can flush successfully
+            // on exit while the actual encoder buffers more than six frames.
+            (backend,armAuto) = DirectEncoder.ArmBackend(backend);
+            Diagnostic($"ARM64 Direct, {(armAuto ? "Auto" : backend)}, {width*2}x{height}, {hz} Hz",true);
         }
         if (backend is "auto" or "native")
         {
@@ -387,7 +399,8 @@ internal sealed class DirectServer(BeamExchange exchange, string? ffmpeg, string
             notice("This encoder needs FFmpeg. Choose native NVENC or put ffmpeg.exe beside the Streamer and restart.");
             return;
         }
-        using var process = native == null ? new DirectEncoder.FixedRate(ffmpeg!,width*2,height,hz,codec,Send,adapter?.Index ?? -1) : null;
+        using var process = native == null ? new DirectEncoder.FixedRate(ffmpeg!,width*2,height,hz,codec,Send,
+            adapter?.Index ?? -1,armAuto,arm ? message => Diagnostic(message) : null) : null;
         exchange.Share(native?.Share() ?? 0);
         bool wasWaiting = true, wasGpu = false;
         int target = mbps*1_000_000, encoderFps = hz;
@@ -464,6 +477,12 @@ internal sealed class DirectServer(BeamExchange exchange, string? ffmpeg, string
             else
             {
                 process!.Submit(stamp,pixels,token,target,waiting);
+                if (codec != process.Codec)
+                {
+                    codec = process.Codec;
+                    notice("Hardware H.264 stopped. Switched to x264 CPU encoding.");
+                    report = true;
+                }
             }
             exchange.Fallback.Frame(waiting,Environment.TickCount64);
             wasWaiting = waiting;

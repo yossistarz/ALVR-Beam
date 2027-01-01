@@ -4,6 +4,7 @@ param([switch]$Direct,[string]$OutputDirectory,[string]$FFmpegDirectory,
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = Split-Path $PSScriptRoot
+& "$root\Tests\VerifyPanelEndpoints.ps1"
 $Architecture = $Architecture.ToLowerInvariant()
 $arm = $Architecture -eq 'arm64'
 $output = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) }
