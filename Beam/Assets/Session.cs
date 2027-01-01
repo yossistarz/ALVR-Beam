@@ -421,6 +421,34 @@ namespace Avtl
         public bool Sample(bool tracked, float time) => Update(requested, tracked, time);
     }
 
+    public sealed class GlassesHandoff
+    {
+        double deadline;
+        public bool Paused { get; private set; }
+
+        public void Pause(double now, bool allowHandoff)
+        {
+            Paused = true;
+            deadline = now + (allowHandoff ? .75 : 0);
+        }
+
+        public void Resume() => Paused = false;
+
+        public bool EndSession(double now, bool multiResume)
+        {
+            if (!Paused) return false;
+            if (multiResume)
+            {
+                // The background flag may clear a frame before Android resumes.
+                deadline = now + .75;
+                return false;
+            }
+            if (now < deadline) return false;
+            Paused = false;
+            return true;
+        }
+    }
+
     public static class TrackingPolicy
     {
         public static bool UsePosition(bool supported, int preferredDof) => supported && preferredDof != 3;

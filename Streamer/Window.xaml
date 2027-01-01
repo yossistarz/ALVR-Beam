@@ -1,7 +1,7 @@
 <Window x:Class="Avtl.StreamerWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Title="ALVR Beam Streamer" Width="920" Height="655" MinWidth="640" MinHeight="500"
+    Title="ALVR Beam Streamer" Icon="Beam.ico" Width="920" Height="655" MinWidth="640" MinHeight="500"
     FontFamily="Segoe UI" Background="#191A1E" Foreground="#F6F6F8" WindowStartupLocation="CenterScreen">
     <Window.Resources>
         <Style TargetType="Button">

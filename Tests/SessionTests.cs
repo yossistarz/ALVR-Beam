@@ -14,6 +14,27 @@ namespace Avtl;
 public class SessionTests
 {
     [Fact]
+    public void PhonePauseWaitsForLateXrealHandoffButNotOrdinarySuspension()
+    {
+        var state = new GlassesHandoff();
+        state.Pause(1,true);
+        Assert.False(state.EndSession(1.2,false));
+        Assert.True(state.Paused);
+        Assert.False(state.EndSession(4,true));
+        Assert.False(state.EndSession(4.05,false));
+        state.Resume();
+        Assert.False(state.EndSession(5,false));
+        Assert.False(state.Paused);
+        state.Pause(10,true);
+        Assert.True(state.EndSession(11,false));
+        Assert.False(state.EndSession(12,false));
+        state.Pause(13,false);
+        Assert.True(state.EndSession(13,false));
+        state.Pause(14,false);
+        Assert.False(state.EndSession(14,true));
+    }
+
+    [Fact]
     public void OfflineDeviceRecordsMaintainIndependentGrantsAndHistory()
     {
         var book=new DeviceBook();

@@ -346,11 +346,13 @@ void avtl_dashboard(int pressed) {
 }
 
 void avtl_track(const AlvrPose* pose, const float* velocity, const float* angular,
-                const AlvrPose* leftAim, const AlvrPose* rightAim, const AlvrPose* left, const AlvrPose* right) {
+                const AlvrPose* leftAim, const AlvrPose* rightAim, const AlvrPose* left, const AlvrPose* right,
+                int trackingFlags) {
     static const auto headId = alvr_path_string_to_id("/user/head");
     static const auto leftId = alvr_path_string_to_id("/user/hand/left");
     static const auto rightId = alvr_path_string_to_id("/user/hand/right");
-    AlvrDeviceMotion motions[3]{};
+    static const auto trackingId = alvr_path_string_to_id("/avtl/head/tracking/v1");
+    AlvrDeviceMotion motions[4]{};
     int count = 1;
     motions[0].device_id = headId;
     motions[0].pose = *pose;
@@ -369,6 +371,14 @@ void avtl_track(const AlvrPose* pose, const float* velocity, const float* angula
     const AlvrPose* hands[] = {left, right};
     using namespace std::chrono;
     auto ns = duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+    // ALVR 20 has no pose validity field. Keep this private sample in the same
+    // tracking packet as the head, with two exactly representable 24-bit words.
+    auto& tracking = motions[count++];
+    tracking.device_id = trackingId;
+    tracking.pose.orientation.w = 1;
+    tracking.pose.position[0] = static_cast<float>(trackingFlags);
+    tracking.pose.position[1] = static_cast<float>(ns & 0xffffff);
+    tracking.pose.position[2] = static_cast<float>((ns >> 24) & 0xffffff);
     alvr_send_tracking(ns, motions, count, hands, nullptr);
 }
 
@@ -410,6 +420,11 @@ int avtl_acquire(void* texture, AlvrViewParams* views) {
 
 int avtl_try_acquire(void* texture, AlvrViewParams* views) {
     return acquire(texture, views, 0);
+}
+
+int avtl_waiting(int ticket) {
+    std::lock_guard<std::mutex> guard(frameLock);
+    return pending && generation == ticket && avtl_waiting_frame(timestamp);
 }
 
 int avtl_prepare_depth(int ticket, int* eyeWidth, int* rows, int* limits) {

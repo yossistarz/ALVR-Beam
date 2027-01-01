@@ -242,7 +242,14 @@ namespace Avtl
             input.ReadPad(0);
             input.ReadPad(slide);
             input.ReplayPointer(turn,5.5f);
-            input.ReadPad(-1);
+            input.ReadPad(-2);
+            var center = Quaternion.Euler(15,179,-10);
+            Require(Vector2.Distance(BeamInput.AirPosition(center,center),new Vector2(.5f,.5f)) < .001f &&
+                Vector2.Distance(BeamInput.AirPosition(center,center * Quaternion.Euler(4.5f,8,0)),
+                    new Vector2(.55f,.55f)) < .001f &&
+                BeamInput.AirPosition(center,center * Quaternion.Euler(50,85,0)) == Vector2.one &&
+                BeamInput.AirPosition(center,center * Quaternion.Euler(-50,-85,0)) == Vector2.zero,
+                "Air mouse failed recenter, yaw wrap, vertical direction or screen clamping");
             input.Touch(true);
             input.Dashboard();
             input.Sample(Quaternion.identity,Vector3.zero,turn,Vector3.zero);
@@ -467,6 +474,63 @@ namespace Avtl
             Debug.Log("AVTL TEST: Two hand replays, independent pinch, loss, outline and cursor passed");
         }
 
+        static void CheckWaitingFollow()
+        {
+            foreach (int hz in new[] { 60,72,90,120 })
+            {
+                var follow = new WaitingFollow();
+                var start = Quaternion.Euler(0,179,0);
+                var end = start * Quaternion.Euler(0,11,0);
+                follow.Step(start,0);
+                foreach (var delta in new[] {Quaternion.Euler(10,10,0),Quaternion.Euler(-10,-10,0)})
+                    Require(Quaternion.Angle(follow.Step(start*delta,0.01),start)<.05f,"Diagonal motion broke the spatial lock");
+                float remaining = 11;
+                Quaternion locked = start;
+                for (int i=1; i<=hz; i++)
+                {
+                    var next = follow.Step(end,.01+(double)i/hz);
+                    float error = Quaternion.Angle(next,end);
+                    Require(error<=remaining+.05f,"Waiting message overshot or wrapped the long way");
+                    if (i==1) Require(error>9 && error<11,"Waiting message snapped or did not follow");
+                    if (i==hz/2) {
+                        Require(error<=1.55f,"Waiting message did not settle");
+                        locked=next;
+                    }
+                    if (i>hz/2) Require(Quaternion.Angle(next,locked)<.05f,"Waiting message drifted after re-locking");
+                    remaining=error;
+                }
+                Require(Quaternion.Angle(follow.Step(locked*Quaternion.Euler(-11,0,0),1.01+1d/hz),locked)>.1f,
+                    "Pitch must independently start following");
+                var turn = Quaternion.Euler(35,120,0);
+                Require(Quaternion.Angle(follow.Step(turn,1.01+2d/hz),turn)>10f,"Fast turn snapped the waiting message");
+                Require(Quaternion.Angle(follow.Step(start,2),start)<.1f,"Tracking recovery retained old pose");
+                follow.Reset();
+                Require(Quaternion.Angle(follow.Step(end,2.01),end)<.1f,"Recenter retained old pose");
+            }
+        }
+
+        static void CheckWarmInput()
+        {
+            var events = new List<int>();
+            var input = new BeamInput((side,pressed)=>events.Add(pressed));
+            input.ReplayPointer(Quaternion.identity,0);
+            input.Touch(true);
+            Require(input.Switch() && input.Hands && input.RightAim==null &&
+                events.Count==2 && events[1]==0,"Switch to hands did not release Beam");
+            input.PinchReplay=true;
+            input.ReplayHands(Vector3.zero,Quaternion.identity);
+            Require(!input.Pressed(1) && input.Right==null,"Pre-existing pinch activated on switch");
+            input.PinchReplay=false;
+            input.ReplayHands(Vector3.zero,Quaternion.identity);
+            input.PinchReplay=true;
+            input.ReplayHands(Vector3.zero,Quaternion.identity);
+            Require(input.Pressed(1) && input.Right!=null && input.RightAim==null,"Fresh pinch not routed");
+            Require(input.Switch() && !input.Hands && !input.Pressed(1) && input.Right==null,
+                "Switch to Beam retained a pinched hand");
+            input.ReplayPointer(Quaternion.identity,1);
+            Require(input.RightAim!=null && input.Right==null,"Controller did not resume after hands");
+        }
+
         static void CheckHeadPrediction()
         {
             foreach (int hz in new[] { 60, 72, 90 })
@@ -598,6 +662,19 @@ namespace Avtl
 
         static void CheckNeckCompensation()
         {
+            string key = "avtl.test."+Guid.NewGuid().ToString("N");
+            try
+            {
+                Require(BeamClient.SavedNeckStrength(key)==4 && PhonePanel.SavedWarp(WarpMode.Depth,key)==WarpMode.Depth &&
+                    PhonePanel.SavedWarp(WarpMode.Rotation,key)==WarpMode.Rotation,"Fresh display preferences");
+                PlayerPrefs.SetInt(key,0);
+                Require(BeamClient.SavedNeckStrength(key)==0 && PhonePanel.SavedWarp(WarpMode.Depth,key)==WarpMode.Rotation,
+                    "Saved zero-valued choices were overwritten on upgrade");
+                PlayerPrefs.SetInt(key,2);
+                Require(BeamClient.SavedNeckStrength(key)==2 && PhonePanel.SavedWarp(WarpMode.Depth,key)==WarpMode.Off,
+                    "Existing display preferences changed on upgrade");
+            }
+            finally { PlayerPrefs.DeleteKey(key); }
             var head = new HeadTranslation();
             var forward = Quaternion.identity;
             var right = Quaternion.Euler(0,90,0);
@@ -891,6 +968,8 @@ namespace Avtl
                 "ALVR stereo ABI mismatch");
             Directory.CreateDirectory("../Build/DeviceTests");
             CheckHeadPrediction();
+            CheckWaitingFollow();
+            CheckWarmInput();
             CheckNeckCompensation();
             CheckBeam();
             var scene = EditorSceneManager.NewPreviewScene();

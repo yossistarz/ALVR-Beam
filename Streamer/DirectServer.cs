@@ -54,6 +54,10 @@ internal sealed class DirectFrameClock
 {
     private long newest, lastSubmission;
 
+    // H.264 user_data_unregistered, stripped before MediaCodec by waiting.rs.
+    internal static byte[] MarkWaiting(byte[] frame) =>
+        [0,0,0,1,6,5,16,.."ALVRBeamIdleV001"u8,0x80,..frame];
+
     // The first real image can be older than the last waiting card. Stop advancing
     // the card immediately so even a multi-frame GPU readback can catch up.
     internal bool CanShowCard(long pose,long lastSent,long submitted,long now)
@@ -134,6 +138,7 @@ internal sealed class DirectServer(BeamExchange exchange, string? ffmpeg, string
     [DllImport(Lib)] private static extern void alvr_report_composed(long stamp,long offset);
     private readonly float[] data = new float[416], sample = new float[26*7];
     private readonly ulong[] ids = new ulong[3];
+    private ulong trackingId;
     private readonly Dictionary<ulong,int> buttons = new();
     private int width,height,hz,mbps,requestIdr;
     private long latest;
@@ -166,6 +171,7 @@ internal sealed class DirectServer(BeamExchange exchange, string? ffmpeg, string
         ids[0] = alvr_path_to_id("/user/head");
         ids[1] = alvr_path_to_id("/user/hand/left");
         ids[2] = alvr_path_to_id("/user/hand/right");
+        trackingId = alvr_path_to_id("/avtl/head/tracking/v1");
         void Button(string path,int offset) => buttons[alvr_path_to_id("/user/hand/"+path)] = offset;
         Button("left/input/trigger/value",407);
         Button("right/input/trigger/value",408);
@@ -256,11 +262,18 @@ internal sealed class DirectServer(BeamExchange exchange, string? ffmpeg, string
         finally { Marshal.FreeHGlobal(buffer); }
     }
 
+    internal static int TrackingFlags(long stamp, ReadOnlySpan<float> motion)
+    {
+        // ALVR's lookup may return a newer sample if the requested one expired.
+        if (motion[5] != (stamp & 0xffffff) || motion[6] != ((stamp >> 24) & 0xffffff)) return 0;
+        return motion[4] is 0x10 or 0x20 or 0x60 ? (int)motion[4] : 0;
+    }
+
     private void Track(long stamp)
     {
         if (!alvr_get_device_motion(ids[0],stamp,sample)) return;
         Array.Copy(sample,data,7);
-        int mask = 0;
+        int mask = alvr_get_device_motion(trackingId,stamp,sample) ? TrackingFlags(stamp,sample) : 0;
         for (byte i=0; i<2; i++)
         {
             if (alvr_get_hand_skeleton(i,stamp,sample))
@@ -335,6 +348,8 @@ internal sealed class DirectServer(BeamExchange exchange, string? ffmpeg, string
             if (config != null) alvr_set_video_config_nals(0,config,config.Length);
             alvr_send_video_nal(stamp,bytes,bytes.Length,idr);
         }
+        void SendWaiting(long stamp,byte[] bytes,bool idr,byte[]? config) =>
+            Send(stamp,DirectFrameClock.MarkWaiting(bytes),idr,config);
         DirectNvenc? opened = null;
         DirectGpu? adapter = null;
         int choice = adapterChoice();
@@ -436,11 +451,11 @@ internal sealed class DirectServer(BeamExchange exchange, string? ffmpeg, string
                     }
                 }
                 bool idr = Interlocked.Exchange(ref requestIdr,0) != 0 || waiting != wasWaiting;
-                native.Submit(stamp,gpu ? null : pixels,idr,Send);
+                native.Submit(stamp,gpu ? null : pixels,idr,waiting ? SendWaiting : Send);
             }
             else
             {
-                process!.Submit(stamp,pixels,token,target);
+                process!.Submit(stamp,pixels,token,target,waiting);
             }
             exchange.Fallback.Frame(waiting,Environment.TickCount64);
             wasWaiting = waiting;

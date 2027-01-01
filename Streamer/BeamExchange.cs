@@ -15,6 +15,8 @@ internal sealed class BeamExchange : IDisposable
     private int sequence;
     private volatile bool streaming;
     private int worn;
+    private readonly object turns = new();
+    private bool disposed;
     internal DirectAppFallback Fallback { get; } = new();
     public bool Direct { get; }
     public string WearingText => Volatile.Read(ref worn) switch {
@@ -50,6 +52,9 @@ internal sealed class BeamExchange : IDisposable
     {
         Fallback.Reset();
         generation = Random.Shared.NextInt64(1,long.MaxValue);
+        view.Write(2240,0L);
+        view.Write(2248,0L);
+        view.Write(2256,0L);
         view.Write(2080,0L);
         view.Write(2088,0L);
         for (int i=0;i<16;i++) view.Write(2104+i*8,0L);
@@ -60,6 +65,19 @@ internal sealed class BeamExchange : IDisposable
     }
 
     internal void Share(nint texture) => view.Write(2080,(long)texture);
+    // An active producer leases angular deltas. Cumulative axes preserve
+    // multiple TLS input samples between Unity frames, including wraparound.
+    internal bool TryTurn(int x, int y)
+    {
+        lock (turns)
+        {
+            if (disposed || !Direct || !streaming || view.ReadInt64(2240) != generation ||
+                Environment.TickCount64 - view.ReadInt64(2248) is < 0 or > 200) return false;
+            long previous = view.ReadInt64(2256);
+            view.Write(2256, unchecked(((long)((int)(previous >> 32) + x) << 32) | (uint)((int)previous + y)));
+            return true;
+        }
+    }
     internal void RequestDepth(bool enabled) => view.Write(2096,Direct && enabled ? generation : 0L);
     internal long GpuStamp => view.ReadInt64(2088);
     internal bool HasDepth(long stamp)
@@ -102,6 +120,7 @@ internal sealed class BeamExchange : IDisposable
 
     public void Dispose()
     {
+        lock (turns) disposed = true;
         Share(0);
         view.Write(2096,0L);
         ready?.Dispose();

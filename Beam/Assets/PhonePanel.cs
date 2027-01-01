@@ -62,6 +62,9 @@ namespace Avtl
         float nextFrameReport;
         int reportedChecks;
         int lastMicrophone = -1;
+        long airSession;
+        Quaternion airCenter;
+        bool airTracked;
         AndroidJavaClass pc;
 #else
         Text inputStatus, overlayButton;
@@ -83,7 +86,11 @@ namespace Avtl
             this.glasses = glasses;
             this.visibility = visibility;
 #if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
-            Warp = (WarpMode)Mathf.Clamp(PlayerPrefs.GetInt("warp",0),0,(int)WarpMode.XrealPlane);
+#if AVTL_PREFER_DEPTH
+            Warp = SavedWarp(WarpMode.Depth);
+#else
+            Warp = SavedWarp(WarpMode.Rotation);
+#endif
             Paced = PlayerPrefs.GetInt("framePacing",0) == 1;
             visibility.Mode = (OverlayMode)Mathf.Clamp(PlayerPrefs.GetInt("overlay",0),0,2);
             // Preserve the former "Outline only" preference when upgrading.
@@ -121,6 +128,9 @@ namespace Avtl
 #endif
             tracking = Label(canvas.transform, "", 0, 566, 30, Ink, true);
         }
+
+        public static WarpMode SavedWarp(WarpMode initial, string key = "warp") =>
+            (WarpMode)Mathf.Clamp(PlayerPrefs.GetInt(key,(int)initial),0,(int)WarpMode.XrealPlane);
 
         T Make<T>(Transform parent, string name, float x, float y, float w, float h) where T : Graphic
         {
@@ -212,6 +222,18 @@ namespace Avtl
         }
 #endif
 
+        public bool CanBackground
+        {
+            get
+            {
+#if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
+                return pc != null && pc.CallStatic<bool>("canBackground");
+#else
+                return false;
+#endif
+            }
+        }
+
         public void SetBackground(bool active)
         {
             if (glassesOnly == active) return;
@@ -270,7 +292,29 @@ namespace Avtl
                 lastMicrophone = mic;
                 pc.CallStatic("microphone",mic);
             }
-            input.ReadPad(pc.CallStatic<long>("readPad"));
+            long pad = pc.CallStatic<long>("readPad");
+            input.ReadPad(pad);
+            if (pad < -1)
+            {
+                if (pad != airSession)
+                {
+                    airTracked = false;
+                    if (input.Hands && !input.Switch()) pc.CallStatic("switchFailed",true);
+                }
+                if (BeamInput.TryBeamRotation(out var direction))
+                {
+                    if (!airTracked) airCenter = direction;
+                    airTracked = true;
+                    var aim = BeamInput.AirPosition(airCenter,direction);
+                    pc.CallStatic("aim",pad,aim.x,aim.y);
+                }
+                else if (airTracked || pad != airSession)
+                {
+                    airTracked = false;
+                    pc.CallStatic("aim",pad,-1f,-1f);
+                }
+            }
+            airSession = pad;
             for (int i = 0; i < 16; i++)
             {
                 string action = pc.CallStatic<string>("pollAction");

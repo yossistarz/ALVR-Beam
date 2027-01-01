@@ -4,6 +4,7 @@
 param(
     [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\6000.3.5f2\Editor',
     [switch]$ReuseNative,
+    [switch]$PreferDepth,
     [switch]$ImportOnly,
     [switch]$Replay,
     [switch]$MotionReplay,
@@ -28,6 +29,7 @@ if ($Replay) { $arguments += ' -avtlReplay' }
 if ($MotionReplay) { $arguments += ' -avtlMotionReplay' }
 if ($DepthHD) { $arguments += ' -avtlDepthHD' }
 if ($ForwardDepth) { $arguments += ' -avtlForwardDepth' }
+if ($PreferDepth) { $arguments += ' -avtlPreferDepth' }
 $process = Start-Process "$Editor\Unity.exe" -PassThru -ArgumentList $arguments
 $process.WaitForExit()
 if ($process.ExitCode -ne 0 -or (Select-String -Quiet -Path $log -Pattern 'Shader error in')) {

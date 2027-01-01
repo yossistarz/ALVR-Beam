@@ -7,6 +7,103 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class PointerSources {
+    private static void checkAirMouse() {
+        List<String> events = new ArrayList<>();
+        List<Runnable> timers = new ArrayList<>();
+        PhoneInput.Sink sink = (code,value) -> events.add(code+":"+value);
+        PadButton left = new PadButton(v -> sink.send(-5,v),(task,ms) -> timers.add(task));
+        PadButton right = new PadButton(v -> sink.send(-6,v),(task,ms) -> timers.add(task));
+        AirMouse air = new AirMouse(sink,left,right,2,8,false,1);
+        air.aim(.5f,.5f,0);
+        air.down(10,20);
+        air.aim(.502f,.497f,10);
+        air.end(true,50);
+        air.aim(.51f,.5f,60);
+        if (!events.equals(List.of("-14:"+0x80008000,"-5:1"))) throw new AssertionError("Tap jitter moved the cursor");
+        timers.remove(0).run();
+        air.down(10,20);
+        air.ready();
+        air.hold(700);
+        air.aim(1,0,710);
+        air.end(true,720);
+        timers.remove(0).run();
+        if (!events.equals(List.of("-14:"+0x80008000,"-5:1","-5:0","-6:1","-6:0")))
+            throw new AssertionError("Stationary long press should only right-click");
+        events.clear();
+        air.down(10,20);
+        air.ready();
+        air.move(40,21);
+        air.hold(1400);
+        air.move(30,200);
+        air.end(true,1500);
+        air.down(0,0);
+        air.move(1,30);
+        air.end(true,1600);
+        if (!events.equals(List.of("-4:-60","-4:20","-3:60")))
+            throw new AssertionError("One finger must only scroll the chosen axis");
+        events.clear();
+        air.down(0,0);
+        air.aim(1,0,1650);
+        air.move(100,100);
+        air.hold(2250);
+        air.aim(0,1,2300);
+        air.end(true,2350);
+        if (!events.equals(List.of("-5:1","-14:"+0xffff0000,"-14:65535","-5:0")))
+            throw new AssertionError("Only Beam aim may move a held drag; down must precede movement");
+        events.clear();
+        air.down(0,0);
+        air.aim(.5f,.5f,2690);
+        if (air.secondFinger()) throw new AssertionError("Drag became pinch");
+        air.end(false,2695);
+        if (!events.equals(List.of("-5:1","-14:"+0x80008000,"-5:0")))
+            throw new AssertionError("Drag cancellation did not release exactly once");
+        events.clear();
+        air.down(0,0);
+        if (!air.secondFinger()) throw new AssertionError("Pinch was blocked");
+        PadGesture pinch = new PadGesture(sink,2,8,2,null);
+        pinch.beginPinch(0,0,100,0);
+        pinch.move(50,0,150,0);
+        pinch.move(45,0,155,0);
+        pinch.end();
+        air.end(true,2700);
+        if (!events.equals(List.of("-12:12100","-12:0")))
+            throw new AssertionError("Two-finger pan leaked a scroll, click or lost the pinch");
+
+        for (float speed : new float[]{.25f,1f,2f}) {
+            for (int hz : new int[]{60,90,120}) {
+                events.clear();
+                List<Integer> moves = new ArrayList<>();
+                AirMouse ar = new AirMouse((code,value) -> {
+                    if (code != -15) throw new AssertionError("AR mode must send angular changes");
+                    moves.add(value);
+                },left,right,2,8,true,speed);
+                ar.aim(.5f,.5f,0);
+                for (int i=1;i<=hz;i++) {
+                    float jitter = i%2 == 0 ? .001f : -.001f;
+                    ar.aim(.5f+jitter,.5f-jitter,1000*i/hz);
+                }
+                if (!moves.isEmpty()) throw new AssertionError("Stationary tremor moved the AR cursor");
+                for (int i=1;i<=hz;i++) ar.aim(.55f,.45f,1000+1000*i/hz);
+                int x=0,y=0;
+                for (int move : moves) { x += move>>16; y += (short)move; }
+                if (Math.abs(x-8*96*speed)>10 || Math.abs(y+4.5f*96*speed)>10)
+                    throw new AssertionError("Aim deltas accumulated instead of settling at "+hz+" Hz: "+x+","+y);
+                moves.clear();
+                ar.aim(.55f,.45f,2100);
+                ar.tracked=false;
+                ar.aim(.5f,.5f,2200);
+                if (!moves.isEmpty()) throw new AssertionError("Holding or recentering moved the parked cursor");
+                ar.down(0,0);
+                ar.aim(.504f,.5f,2300);
+                if (!events.isEmpty()) throw new AssertionError("A small touch wobble started a drag");
+                ar.aim(.53f,.5f,2400);
+                ar.end(false,2410);
+                if (!events.equals(List.of("-5:1","-5:0")) || moves.size()!=1)
+                    throw new AssertionError("Deliberate AR drag or release on loss failed");
+            }
+        }
+    }
+
     private static void checkTwoFingers() {
         List<String> events = new ArrayList<>();
         PhoneInput.Sink sink = (code,value) -> events.add(code+":"+value);
@@ -66,7 +163,9 @@ public final class PointerSources {
         if (!events.equals(List.of("-4:30","-4:-20")))
             throw new AssertionError("Horizontal scrolling must reverse naturally without leaking vertical motion");
         events.clear();
-        gesture = new PadGesture(sink,2,8,2,null);
+        if (RemotePanel.pinchSensitivity(1)!=1f || RemotePanel.pinchSensitivity(0)!=.5f)
+            throw new AssertionError("An existing pinch sensitivity must survive an upgrade");
+        gesture = new PadGesture(sink,2,8,RemotePanel.pinchSensitivity(-1),null);
         gesture.begin(100,100,200,100,true);
         gesture.move(95,100,205,100);
         gesture.end();
@@ -320,6 +419,7 @@ public final class PointerSources {
             RemotePanel.startMode(3,false) != 3 || RemotePanel.startMode(2,false) != 2)
             throw new AssertionError("Remote startup selection did not respect available modes");
         checkTwoFingers();
+        checkAirMouse();
         checkPadModifiers();
         checkModifierLocks();
         checkPadClicks();

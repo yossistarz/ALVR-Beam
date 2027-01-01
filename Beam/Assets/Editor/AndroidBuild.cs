@@ -2,6 +2,7 @@
 using System.IO;
 using Unity.XR.XREAL;
 using UnityEditor;
+using UnityEditor.Android;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
 using UnityEditor.SceneManagement;
@@ -45,8 +46,9 @@ namespace Avtl
 
             PlayerSettings.companyName = "AVTL";
             PlayerSettings.productName = "ALVR Beam";
-            PlayerSettings.bundleVersion = "0.16.1";
-            PlayerSettings.Android.bundleVersionCode = 45;
+            PlayerSettings.bundleVersion = "0.16.2";
+            PlayerSettings.Android.bundleVersionCode = 46;
+            SetLauncherIcons();
             PlayerSettings.Android.optimizedFramePacing = false;
             PlayerSettings.SetApplicationIdentifier(NamedBuildTarget.Android, "com.avtl.beam");
             PlayerSettings.SetScriptingBackend(NamedBuildTarget.Android, ScriptingImplementation.IL2CPP);
@@ -86,6 +88,7 @@ namespace Avtl
             bool motion = System.Array.IndexOf(System.Environment.GetCommandLineArgs(), "-avtlMotionReplay") >= 0;
             bool depthHD = System.Array.IndexOf(System.Environment.GetCommandLineArgs(), "-avtlDepthHD") >= 0;
             bool forward = System.Array.IndexOf(System.Environment.GetCommandLineArgs(), "-avtlForwardDepth") >= 0;
+            bool preferDepth = System.Array.IndexOf(System.Environment.GetCommandLineArgs(), "-avtlPreferDepth") >= 0;
             string output = forward ? "../Build/DeviceTests/AVTL-Forward.apk" :
                 depthHD ? "../Build/DeviceTests/AVTL-DepthHD.apk" :
                 motion ? "../Build/DeviceTests/AVTL-Motion.apk" :
@@ -99,7 +102,7 @@ namespace Avtl
                     scenes = new[] {scene}, locationPathName = output, target = BuildTarget.Android,
                     extraScriptingDefines = depthHD ? new[] {"AVTL_DEPTH_HD"} :
                         motion ? new[] {"AVTL_REPLAY","AVTL_MOTION","AVTL_FORWARD"} :
-                        replay ? new[] {"AVTL_REPLAY"} : new[] {"AVTL_FORWARD"}
+                        replay ? new[] {"AVTL_REPLAY"} : preferDepth ? new[] {"AVTL_FORWARD","AVTL_PREFER_DEPTH"} : new[] {"AVTL_FORWARD"}
                 });
                 if (result.summary.result != BuildResult.Succeeded)
                     throw new BuildFailedException(result.summary.result.ToString());
@@ -112,6 +115,21 @@ namespace Avtl
                     AssetDatabase.SaveAssets();
                 }
             }
+        }
+
+        static void SetLauncherIcons()
+        {
+            Texture2D Icon(string name) => AssetDatabase.LoadAssetAtPath<Texture2D>($"Assets/Editor/Beam-{name}.png")
+                ?? throw new BuildFailedException("Missing Beam launcher icon: " + name);
+            void Apply(PlatformIconKind kind, params Texture2D[] layers)
+            {
+                var slots = PlayerSettings.GetPlatformIcons(NamedBuildTarget.Android,kind);
+                foreach (var slot in slots) slot.SetTextures(layers);
+                PlayerSettings.SetPlatformIcons(NamedBuildTarget.Android,kind,slots);
+            }
+            Apply(AndroidPlatformIconKind.Adaptive,Icon("bg"),Icon("fg"));
+            Apply(AndroidPlatformIconKind.Round,Icon("round"));
+            Apply(AndroidPlatformIconKind.Legacy,Icon("tile"));
         }
 
         static void VerifyProjections()

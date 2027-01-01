@@ -85,6 +85,7 @@ namespace Avtl
         readonly System.Action<int, int> sendTrigger = avtl_trigger;
         readonly System.Action<float,float,int> sendStick = avtl_stick;
         readonly XRHandSubsystem hands;
+        readonly bool combinedInput;
         public bool DesktopMode { get; private set; }
         public bool Hands { get; private set; }
         public bool LowPointer { get; set; } = true;
@@ -148,19 +149,27 @@ namespace Avtl
         {
             hands = XREALUtility.GetLoadedSubsystem<XRHandSubsystem>();
             SupportsHands = hands != null && XREALPlugin.IsHandTrackingSupported();
-            Hands = XREALPlugin.GetInputSource() == InputSource.Hands;
-            Debug.Log($"[AVTL] Input: {XREALPlugin.GetInputSource()}, XR Hands available: {SupportsHands}");
+            var source = XREALPlugin.GetInputSource();
+            Hands = source == InputSource.Hands;
+#if !AVTL_REPLAY
+            // Initialize before ALVR connects, not while rendering a live frame.
+            combinedInput = SupportsHands && (source == InputSource.ControllerAndHands ||
+                XREALPlugin.SetInputSource(InputSource.ControllerAndHands));
+#endif
+            Debug.Log($"[AVTL] Input: {source}, XR Hands available: {SupportsHands}, combined: {combinedInput}");
         }
 
         public bool Switch()
         {
+            if (!Hands && !SupportsHands) return false;
             EndCalibration();
             Release();
             var target = Hands ? InputSource.Controller : InputSource.Hands;
 #if !AVTL_REPLAY
-            if (!XREALPlugin.SetInputSource(target)) return false;
+            if (!combinedInput && !XREALPlugin.SetInputSource(target)) return false;
 #endif
             Hands = !Hands;
+            if (Hands) waitForOpen[0] = waitForOpen[1] = true;
             CenterPointer();
             LeftAim = RightAim = Left = Right = null;
             Debug.Log($"[AVTL] Input switched to {target}");
@@ -288,12 +297,9 @@ namespace Avtl
             else
             {
                 LeftAim = null;
-                var controller = XREALVirtualController.Singleton;
-                if (controller != null && controller.Controller.isValid &&
-                    controller.Controller.TryGetFeatureValue(CommonUsages.deviceRotation, out var direction) &&
-                    Mathf.Abs(Quaternion.Dot(direction,direction) - 1) < .05f)
+                if (TryBeamRotation(out var direction))
                 {
-                    Point(direction.normalized, headRotation, head, Time.realtimeSinceStartup);
+                    Point(direction, headRotation, head, Time.realtimeSinceStartup);
                     status = "Beam pointer  /  Right controller";
                 }
                 else
@@ -312,6 +318,27 @@ namespace Avtl
             }
             if (Status != status) Debug.Log("[AVTL] " + status);
             Status = status;
+        }
+
+        public static bool TryBeamRotation(out Quaternion direction)
+        {
+            direction = Quaternion.identity;
+            var controller = XREALVirtualController.Singleton;
+            if (controller == null || !controller.Controller.isValid ||
+                !controller.Controller.TryGetFeatureValue(CommonUsages.deviceRotation, out var rotation) ||
+                !(Mathf.Abs(Quaternion.Dot(rotation,rotation) - 1) < .05f)) return false;
+            direction = rotation.normalized;
+            return true;
+        }
+
+        public static Vector2 AirPosition(Quaternion center, Quaternion current)
+        {
+            var ray = Quaternion.Inverse(center) * current * Vector3.forward;
+            float yaw = Mathf.Atan2(ray.x, ray.z) * Mathf.Rad2Deg;
+            float pitch = Mathf.Asin(Mathf.Clamp(ray.y,-1,1)) * Mathf.Rad2Deg;
+            // Leave enough headroom for fine aiming and wide sweeps before the
+            // phone applies the selected speed and desktop/relative mapping.
+            return new Vector2(Mathf.Clamp01(.5f + yaw / 160), Mathf.Clamp01(.5f - pitch / 90));
         }
 
         Pose? NativeAim(int side, Quaternion origin, Vector3 anchor)

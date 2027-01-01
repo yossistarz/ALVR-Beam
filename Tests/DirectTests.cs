@@ -8,6 +8,23 @@ namespace Avtl;
 public class DirectTests
 {
     [Fact]
+    public void PositionValidityIsScopedToTheExactHeadSample()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        const long stamp = 0x123456789abcdef;
+        float[] motion = [0,0,0,1,0x60,0xabcdef,0x456789];
+        Assert.Equal(0x60,DirectServer.TrackingFlags(stamp,motion));
+        Assert.Equal(0,DirectServer.TrackingFlags(stamp+1,motion));
+        Assert.Equal(0,DirectServer.TrackingFlags(stamp+(1L<<24),motion));
+        motion[4] = 0x20;
+        Assert.Equal(0x20,DirectServer.TrackingFlags(stamp,motion));
+        motion[4] = 0x10;
+        Assert.Equal(0x10,DirectServer.TrackingFlags(stamp,motion));
+        motion[4] = 0x50;
+        Assert.Equal(0,DirectServer.TrackingFlags(stamp,motion));
+    }
+
+    [Fact]
     public void AutomaticPacketSizeRetestsEachConnectionAndRespectsTheSavedCeiling()
     {
         var sizing = new PacketSizing();
@@ -276,6 +293,15 @@ public class DirectTests
         using var view = map.CreateViewAccessor();
         host.Publish(true);
         Assert.Equal(3,view.ReadInt32(8));
+        Assert.False(host.TryTurn(96,-48));
+        view.Write(2240,view.ReadInt64(16));
+        view.Write(2248,Environment.TickCount64);
+        Assert.True(host.TryTurn(96,-48));
+        Assert.True(host.TryTurn(-24,-12));
+        Assert.Equal(72,view.ReadInt32(2260));
+        Assert.Equal(-60,view.ReadInt32(2256));
+        view.Write(2248,Environment.TickCount64-201);
+        Assert.False(host.TryTurn(10,20));
         host.SetWearing(true);
         host.Publish(true);
         Assert.Equal(15,view.ReadInt32(8));
@@ -316,6 +342,8 @@ public class DirectTests
         Assert.True(host.HasDepth(235));
         Assert.False(host.HasDepth(234));
         host.BeginSession();
+        Assert.Equal(0,view.ReadInt64(2256));
+        Assert.False(host.TryTurn(1,1));
         Assert.False(host.HasDepth(235));
         Assert.Equal(0,view.ReadInt64(2096));
         host.Publish(true);
@@ -476,7 +504,7 @@ public class DirectTests
     {
         string? exe = Environment.GetEnvironmentVariable("BEAM_TEST_FFMPEG");
         if (string.IsNullOrEmpty(exe)) return;
-        var results = new List<(long stamp,bool key,int size,int config)>();
+        var results = new List<(long stamp,bool key,int size,int config,bool waiting)>();
         var pixels = new byte[3840*1088*4];
         string codec = Environment.GetEnvironmentVariable("ALVR_BEAM_ENCODER") ?? "h264_mf";
         DirectGpu? gpu = null;
@@ -486,15 +514,17 @@ public class DirectTests
             Assert.True(DirectEncoder.Probe(exe,gpu,3840,1088,60,30));
         }
         using (var encoder = new DirectEncoder(exe,3840,1088,60,codec,
-            (t,data,key,config) => results.Add((t,key,data.Length,config?.Length ?? 0)),30_000_000,gpu?.Index ?? -1))
+            (t,data,key,config) => results.Add((t,key,data.Length,config?.Length ?? 0,
+                data.AsSpan().StartsWith("\0\0\0\u0001\u0006\u0005\u0010ALVRBeamIdleV001"u8))),30_000_000,gpu?.Index ?? -1))
         {
             for (int i=1; i<=35; i++)
             {
                 pixels[i*10] = 255;
-                encoder.Submit(i,pixels,CancellationToken.None);
+                encoder.Submit(i,pixels,CancellationToken.None,waiting:i<=3 || i==29);
             }
         }
         Assert.Equal(Enumerable.Range(1,35).Select(i => (long)i),results.Select(r => r.stamp));
+        Assert.Equal(new long[]{1,2,3,29},results.Where(r=>r.waiting).Select(r=>r.stamp));
         Assert.True(results[0].key && results[0].config > 8);
         Assert.True(results.Count(r => r.key) >= 2);
         Assert.All(results,r => Assert.True(r.size > 10));

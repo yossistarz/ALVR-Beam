@@ -424,6 +424,157 @@ class Preview(unittest.TestCase):
         self.press(remote, "Done")
         expect(remote.locator(".modes .selected")).to_have_text("Touchpad")
 
+    def test_air_mouse_aim_scroll_click_drag_and_battery(self):
+        self.page.clock.install()
+        self.page.goto((Path(__file__).resolve().parents[1] / "remote.html").as_uri())
+        remote = self.page.locator("#remote")
+        self.press(remote, "Beam battery 78%")
+        expect(remote.locator(".charge-level.low")).to_have_text("15%")
+        self.press(remote, "Beam battery 15%")
+        expect(remote.get_by_role("button",name="Beam battery 42%, charging")).to_be_visible()
+        self.press(remote,"Choose mouse mode")
+        self.press(remote,"Air mouse")
+        expect(remote.get_by_role("button",name="Left click")).to_have_count(0)
+        self.press(remote,"Center Air Mouse")
+        cursor=self.page.locator("#cursor")
+        folder=self.page.locator(".air-card")
+        notice=self.page.locator("output")
+        pad=remote.locator(".touch")
+        pad.click()
+        expect(notice).to_have_text("Left click")
+        x0=cursor.bounding_box()["x"]
+        box=pad.bounding_box()
+        x,y=box["x"]+70,box["y"]+70
+        for dx,dy,expected in [(0,-35,"Scroll down"),(55,0,"Scroll left")]:
+            self.page.mouse.move(x,y)
+            self.page.mouse.down()
+            self.page.mouse.move(x+dx,y+dy)
+            self.page.clock.run_for(650)
+            self.page.mouse.up()
+            expect(notice).to_have_text(expected)
+            self.assertEqual(cursor.bounding_box()["x"],x0)
+        self.page.mouse.down()
+        self.page.clock.run_for(620)
+        expect(notice).to_have_text("Right click")
+        self.page.mouse.up()
+        expect(notice).to_have_text("Right click")
+        start=folder.bounding_box()["x"]
+        self.page.mouse.down()
+        self.page.clock.run_for(260)
+        self.page.mouse.move(x+90,y)
+        expect(notice).to_have_text("Scroll left")
+        self.assertEqual(folder.bounding_box()["x"],start)
+        self.assertEqual(cursor.bounding_box()["x"],x0)
+        self.page.mouse.up()
+        self.page.mouse.down()
+        self.page.clock.run_for(260)
+        self.page.keyboard.press("ArrowRight")
+        expect(folder).to_have_class("air-card dragging")
+        self.assertGreater(folder.bounding_box()["x"],start)
+        dragged=folder.bounding_box()["x"]
+        self.page.mouse.move(x+120,y)
+        self.assertEqual(folder.bounding_box()["x"],dragged)
+        self.page.mouse.up()
+        expect(notice).to_have_text("Dropped")
+        self.press(remote,"Center Air Mouse")
+        self.assertEqual(cursor.bounding_box()["x"],x0)
+        self.press(remote,"Choose mouse mode")
+        self.press(remote,"Trackpad")
+        expect(remote.get_by_role("button",name="Left click")).to_be_visible()
+        expect(remote.get_by_role("button",name="Right click")).to_be_visible()
+
+    def test_beam_edge_hint_margin_and_return(self):
+        self.page.goto((Path(__file__).resolve().parents[1] / "edge.html").as_uri())
+        frame = self.page.locator("#window").bounding_box()
+        def point(x,y):
+            self.page.mouse.click(frame["x"]+x*frame["width"],frame["y"]+y*frame["height"])
+        point(1.03,.5)
+        expect(self.page.locator("#status")).to_have_text("Selection accepted")
+        for x,y in ((1.1,.5),(-.1,.5),(.5,-.1),(.5,1.1),(1.1,1.1)):
+            point(x,y)
+            expect(self.page.locator("#status")).to_contain_text("No click sent")
+            expect(self.page.locator("#dot")).to_have_css("opacity","0")
+            expect(self.page.locator("#glow")).to_have_css("opacity","1")
+        point(1.05,.5)
+        expect(self.page.locator("#status")).to_contain_text("No click sent")
+        point(1.03,.5)
+        expect(self.page.locator("#dot")).to_have_css("opacity","1")
+        expect(self.page.locator("#status")).to_have_text("Selection accepted")
+
+    def test_direct_profile_actions_and_fallback(self):
+        self.page.goto((Path(__file__).resolve().parents[1] / "remote.html").as_uri()+"#direct")
+        remote = self.page.locator("#remote")
+        log = self.page.locator(".event-log")
+        self.press(remote,"World scroll")
+        remote.locator(".touch").click()
+        expect(log).to_have_text("Ctrl + Alt + Left click")
+        world = remote.get_by_role("button",name="World scroll")
+        expect(world).to_have_attribute("aria-pressed","false")
+        box=world.bounding_box()
+        self.page.mouse.move(box["x"]+24,box["y"]+10)
+        self.page.mouse.down()
+        self.page.mouse.move(box["x"]+24,box["y"]+46,steps=4)
+        self.page.mouse.up()
+        expect(world.locator(".lock")).to_be_visible()
+        remote.locator(".touch").click()
+        expect(world).to_have_attribute("aria-pressed","true")
+        self.press(remote,"World scroll")
+        expect(world).to_have_attribute("aria-pressed","false")
+        self.press(self.page,"Edit profile")
+        self.page.get_by_label("Button 1").fill("Pan workspace")
+        self.page.get_by_label("Behavior 3").select_option("1")
+        self.press(self.page,"Apply to Beam")
+        expect(self.page.locator("#profile-editor [role=alert]")).to_contain_text("Only modifier")
+        self.page.get_by_label("Behavior 3").select_option("0")
+        self.press(self.page,"Apply to Beam")
+        self.press(remote,"Pan workspace")
+        self.page.locator(".profile-heading").click()
+        self.press(self.page,"Use standard controls")
+        expect(remote.get_by_role("button",name="Ctrl")).to_be_visible()
+        self.press(self.page,"Use app profile")
+        expect(remote.get_by_role("button",name="Pan workspace")).to_have_attribute("aria-pressed","false")
+        self.press(self.page.locator("nav"),"Connected")
+        expect(remote.locator(".app-keys")).to_have_count(0)
+
+    def test_direct_gestures_do_not_conflict_with_pinch(self):
+        self.page.goto((Path(__file__).resolve().parents[1] / "remote.html").as_uri()+"#direct")
+        def gesture(count,dx=0,pinch=False):
+            self.page.locator(".touch").evaluate("""(pad,[count,dx,pinch])=>{
+                pad.setPointerCapture=()=>{};
+                const touch=(action,i,d)=>pad.dispatchEvent(new PointerEvent('pointer'+action,{
+                    pointerType:'touch',pointerId:i+1,clientX:100+100*i+d,clientY:100,bubbles:true}));
+                for(let i=0;i<count;i++)touch('down',i,0);
+                for(let i=0;i<count;i++)touch('move',i,pinch?i*dx:dx);
+                for(let i=0;i<count;i++)touch('up',i,pinch?i*dx:dx);
+            }""",[count,dx,pinch])
+        log=self.page.locator(".event-log")
+        gesture(2)
+        expect(log).to_contain_text("Overview · Win + Tab · Released")
+        gesture(2,20,True)
+        expect(log).to_have_text("Zoom 144%")
+        gesture(3,-72)
+        expect(log).to_contain_text("Previous group")
+        gesture(3,72)
+        expect(log).to_contain_text("Next group")
+        gesture(3)
+        expect(log).to_contain_text("Armed · Window groups")
+        self.page.evaluate("window.dispatchEvent(new Event('blur'))")
+        expect(self.page.locator(".app-keys [aria-pressed=true]")).to_have_count(0)
+
+    def test_air_mouse_pinch_and_cancel_do_not_click(self):
+        self.page.goto((Path(__file__).resolve().parents[1] / "remote.html").as_uri()+"#air")
+        self.page.locator(".touch").evaluate("""pad=>{
+            pad.setPointerCapture=()=>{};
+            const touch=(name,id,x)=>pad.dispatchEvent(new PointerEvent('pointer'+name,{
+                pointerType:'touch',pointerId:id,clientX:x,clientY:100,bubbles:true}));
+            touch('down',1,100);touch('down',2,200);touch('move',2,210);
+            touch('move',2,220);touch('up',2,220);touch('up',1,100);
+            touch('down',3,100);touch('cancel',3,100);
+        }""")
+        self.page.wait_for_timeout(650)
+        expect(self.page.locator("output")).to_have_text("Zoom 144%")
+        expect(self.page.locator(".gesture-status")).to_be_empty()
+
     def test_touchpad_swipe_locks_are_independent(self):
         self.page.goto((Path(__file__).resolve().parents[1] / "remote.html").as_uri())
         remote = self.page.locator("#remote")
@@ -454,8 +605,10 @@ class Preview(unittest.TestCase):
         self.page.goto((Path(__file__).resolve().parents[1] / "remote.html").as_uri())
         remote = self.page.locator("#remote")
         self.press(remote, "Settings")
+        expect(remote.locator('[data-do="warp"] b')).to_have_text("Depth")
+        expect(remote.locator('[data-do="gain"] b')).to_have_text("2×")
         choices = {"height": "Eye", "warp": "2 m", "overlay": "Show", "targets": "Hide",
-                   "zoom": "Fine Ctrl + wheel", "gain": "2×"}
+                   "zoom": "Fine Ctrl + wheel", "gain": "1×"}
         for key, value in choices.items():
             remote.locator(f'[data-do="{key}"]').click()
             self.press(self.page.locator("#sheet"), value)

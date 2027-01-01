@@ -155,6 +155,7 @@ public partial class StreamerWindow : Window
             (!enabled || direct && !changing && directTask is { IsCompleted: false }) &&
             link?.Enable(enabled) == true);
         input.Wearing += state => exchange.SetWearing(state);
+        input.SpatialAim = (x,y) => exchange.TryTurn(x,y);
         input.Menu.Request = (command, token) =>
             Dispatcher.InvokeAsync(() => MenuRequest(command, token)).Task.Unwrap();
         input.Menu.Approval += code => Dispatcher.InvokeAsync(() =>

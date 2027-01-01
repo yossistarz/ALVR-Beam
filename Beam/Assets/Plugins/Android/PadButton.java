@@ -18,6 +18,7 @@ final class PadButton {
     }
 
     boolean held() { return held; }
+    boolean pending() { return pending; }
 
     boolean press(long now) {
         if (held) return false;

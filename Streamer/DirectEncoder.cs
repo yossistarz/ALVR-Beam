@@ -220,7 +220,7 @@ internal sealed class DirectEncoder : IDisposable
         private DirectEncoder? current;
         private int bitrate;
 
-        public void Submit(long stamp,byte[] rgba,CancellationToken token,int bps)
+        public void Submit(long stamp,byte[] rgba,CancellationToken token,int bps,bool waiting=false)
         {
             if (current == null || bitrate != bps)
             {
@@ -228,14 +228,14 @@ internal sealed class DirectEncoder : IDisposable
                 current = new DirectEncoder(executable,width,height,fps,encoder,output,bps,adapter);
                 bitrate = bps;
             }
-            current.Submit(stamp,rgba,token);
+            current.Submit(stamp,rgba,token,waiting);
         }
 
         public void Dispose() => current?.Dispose();
     }
 
     private readonly Process process;
-    private readonly ConcurrentQueue<long> stamps = new();
+    private readonly ConcurrentQueue<(long stamp,bool waiting)> stamps = new();
     private readonly SemaphoreSlim slots = new(6,6);
     private readonly Task reader;
     private readonly Task<string> errors;
@@ -284,9 +284,9 @@ internal sealed class DirectEncoder : IDisposable
         errors = process.StandardError.ReadToEndAsync();
         reader = Task.Run(async () => {
             var parser = new AccessUnits((bytes,idr,config) => {
-                if (!stamps.TryDequeue(out long stamp)) throw new InvalidDataException("Direct frame timing mismatch.");
+                if (!stamps.TryDequeue(out var submitted)) throw new InvalidDataException("Direct frame timing mismatch.");
                 slots.Release();
-                output(stamp,bytes,idr,config);
+                output(submitted.stamp,submitted.waiting ? DirectFrameClock.MarkWaiting(bytes) : bytes,idr,config);
             });
             byte[] buffer = new byte[64 * 1024];
             int count;
@@ -296,13 +296,13 @@ internal sealed class DirectEncoder : IDisposable
         });
     }
 
-    public void Submit(long stamp, byte[] rgba, CancellationToken token)
+    public void Submit(long stamp, byte[] rgba, CancellationToken token, bool waiting=false)
     {
         if (reader.IsFaulted) reader.GetAwaiter().GetResult();
         if (process.HasExited) throw new IOException("Direct encoder exited: " + errors.GetAwaiter().GetResult().Trim());
         // Backpressure the producer instead of building a queue of obsolete desktop frames.
         if (!slots.Wait(3000,token)) throw new IOException("Encoder is not emitting low-latency H.264 frames.");
-        stamps.Enqueue(stamp);
+        stamps.Enqueue((stamp,waiting));
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
         cancel.CancelAfter(3000);
         using var timeout = cancel.Token.Register(Stop);

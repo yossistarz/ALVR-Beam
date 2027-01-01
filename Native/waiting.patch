@@ -1,0 +1,42 @@
+diff --git a/alvr/client_core/src/c_api.rs b/alvr/client_core/src/c_api.rs
+index 654c04f..ba92107 100644
+--- a/alvr/client_core/src/c_api.rs
++++ b/alvr/client_core/src/c_api.rs
+@@ -917,6 +917,16 @@ mod beam_depth;
+ type DepthFrames = std::sync::Arc<Mutex<beam_depth::Frames>>;
+ static DEPTH: Lazy<Mutex<DepthFrames>> = Lazy::new(Default::default);
+
++#[path = "waiting.rs"]
++mod waiting;
++type WaitingFrames = std::sync::Arc<Mutex<waiting::Frames>>;
++static WAITING: Lazy<Mutex<WaitingFrames>> = Lazy::new(Default::default);
++
++#[no_mangle]
++pub extern "C" fn avtl_waiting_frame(stamp: u64) -> bool {
++    WAITING.lock().lock().take(stamp)
++}
++
+ #[no_mangle]
+ pub extern "C" fn avtl_request_depth(enabled: bool) -> bool {
+     let command = if enabled { beam_depth::ON } else { beam_depth::OFF };
+@@ -995,6 +1005,8 @@ pub extern "C" fn alvr_create_decoder(config: AlvrDecoderConfig) {
+     // Late callbacks from an old decoder can only access their old map.
+     let frames = DepthFrames::default();
+     *DEPTH.lock() = frames.clone();
++    let cards = WaitingFrames::default();
++    *WAITING.lock() = cards.clone();
+     let config = VideoDecoderConfig {
+         codec: match config.codec {
+             AlvrCodec::H264 => CodecType::H264,
+@@ -1060,6 +1072,11 @@ pub extern "C" fn alvr_create_decoder(config: AlvrDecoderConfig) {
+         context.set_decoder_input_callback(Box::new(move |timestamp, buffer| {
+             if h264 {
+                 let stamp = timestamp.as_nanos() as u64;
++                let card = cards.lock().strip(stamp, buffer);
++                if let Some(video) = card {
++                    frames.lock().take(stamp);
++                    return sink.push_nal(timestamp, video);
++                }
+                 if let Some((range, grid)) = beam_depth::extract(buffer) {
+                     frames.lock().put(stamp, grid);
+                     let mut video = Vec::with_capacity(buffer.len() - range.len());

@@ -25,6 +25,9 @@ internal sealed class InputServer(
     public event Action<string, bool>? Status;
     public event Action<string>? MouseStats;
     public event Action<bool?>? Wearing;
+    public Func<int,int,bool>? SpatialAim;
+    internal static readonly SslApplicationProtocol SpatialProtocol = new("alvr-beam-input/6");
+    internal static readonly SslApplicationProtocol AirProtocol = new("alvr-beam-input/5");
     internal static readonly SslApplicationProtocol PresenceProtocol = new("alvr-beam-input/4");
     internal static readonly SslApplicationProtocol MotionProtocol = new("alvr-beam-input/2");
     internal static readonly SslApplicationProtocol ZoomProtocol = new("alvr-beam-input/3");
@@ -172,7 +175,7 @@ internal sealed class InputServer(
         using var tls = new SslStream(client.GetStream());
         await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions {
             ServerCertificate = cert,
-            ApplicationProtocols = [PcMenuServer.Protocol, PresenceProtocol, ZoomProtocol, MotionProtocol],
+            ApplicationProtocols = [PcMenuServer.Protocol, SpatialProtocol, AirProtocol, PresenceProtocol, ZoomProtocol, MotionProtocol],
             EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
         }, token);
         if (tls.NegotiatedApplicationProtocol == PcMenuServer.Protocol)
@@ -249,7 +252,9 @@ internal sealed class InputServer(
             Authorized?.Invoke(RecordId(digest),address);
             Status?.Invoke($"PC input enabled · {address}", false);
             using var input = new PcInput(deliver, message => MouseStats?.Invoke(message));
-            bool supportsPresence = tls.NegotiatedApplicationProtocol == PresenceProtocol;
+            bool spatial = tls.NegotiatedApplicationProtocol == SpatialProtocol;
+            bool supportsAir = spatial || tls.NegotiatedApplicationProtocol == AirProtocol;
+            bool supportsPresence = supportsAir || tls.NegotiatedApplicationProtocol == PresenceProtocol;
             bool supportsZoom = supportsPresence || tls.NegotiatedApplicationProtocol == ZoomProtocol;
             bool supportsMotion = supportsZoom || tls.NegotiatedApplicationProtocol == MotionProtocol;
             var history = new byte[64 * 8];
@@ -272,6 +277,8 @@ internal sealed class InputServer(
                 }
                 else if (supportsMotion && code == -11 && value is 0 or 1) input.StopMotion(value == 1);
                 else if (supportsZoom && code == -12) input.Pinch(value);
+                else if (supportsAir && code == -14) input.Aim(value);
+                else if (spatial && code == -15) input.Turn(value,SpatialAim);
                 else if (supportsPresence && code == -13 && value is >= 0 and <= 2)
                     Wearing?.Invoke(value == 0 ? null : value == 1);
                 else input.Receive(packet);

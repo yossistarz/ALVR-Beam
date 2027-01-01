@@ -3,7 +3,10 @@ package com.avtl.beam;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
@@ -16,6 +19,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.SystemClock;
+import android.os.BatteryManager;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -25,12 +29,15 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.accessibility.AccessibilityManager;
 import android.widget.LinearLayout;
+import android.widget.FrameLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
 final class RemotePanel extends LinearLayout {
+    static final int AIR = 14, MOUSE = 15;
+    private static final int DOWN = 16, CHECK = 17, GLASSES = 18, CHARGE = 19, BATTERY = 20, DOT = 21;
     private static final int WHITE = 0xfffafafe, GRAY = 0xffb8bbc7, TILE = 0xff272932;
     private static final int ORANGE = 0xffff8156, GREEN = 0xff66deb2, NIGHT = 0xff14151b;
     private static final String[] MODES = {"Beam","Hands","Touchpad","Keyboard"};
@@ -44,6 +51,10 @@ final class RemotePanel extends LinearLayout {
     private static final String[] ZOOM = {"Native","Fine Ctrl + wheel"};
     private static final String[] GAIN = {"0.5×","1×","1.5×","2×","3×"};
     private static final float[] ZOOM_GAIN = {.5f,1f,1.5f,2f,3f};
+    private static final String[] AIR_SPEED = {"0.25×","0.5×","1×","1.5×","2×"};
+    private static final float[] AIR_GAIN = {.25f,.5f,1f,1.5f,2f};
+    private int airSpeed;
+    private boolean relativeAir;
     private static final String[] MODIFIER_NAMES = {"Ctrl","Shift","Alt","Win"};
     private int zoom, gain;
     private static final String[] HEIGHT = {"Low","Eye"}, OVERLAY = {"Auto","Show","Hide"},
@@ -65,6 +76,14 @@ final class RemotePanel extends LinearLayout {
     private String responseDetail = "Freshest frame at movement start";
     private PhoneKeyboard keyboard;
     private RemotePad pad;
+    private boolean air;
+    private static long nextAirSession = -1;
+    volatile long airSession;
+    private FrameLayout mouseMenu;
+    private View mouseArrow;
+    private TextView battery;
+    private int level = -1;
+    private boolean charging;
     private LinearLayout quickList;
     private int headMode = 3, adaptiveMode = 3, headLimit;
     private String leadText = "";
@@ -88,14 +107,23 @@ final class RemotePanel extends LinearLayout {
         settings = activity.getSharedPreferences("remote",0);
         startup = startMode(settings.getInt("startMode",2),supported);
         mode = startup;
+        air = settings.getBoolean("airMouse",false);
+        airSpeed = Math.max(0,Math.min(AIR_GAIN.length-1,settings.getInt("airSpeed",2)));
+        relativeAir = settings.getBoolean("relativeAir",true);
         zoom = Math.max(0,Math.min(ZOOM.length-1,settings.getInt("pinchMode",0)));
-        gain = Math.max(0,Math.min(GAIN.length-1,settings.getInt("pinchGain",1)));
+        gain = readPinchGain(settings.getInt("pinchGain",-1));
         page = settings.getBoolean("setup",false) ? "remote" : "setup";
         setOrientation(VERTICAL);
         setClickable(true);
         setBackgroundColor(NIGHT);
         setPadding(dp(16),dp(14),dp(16),dp(14));
     }
+
+    static int readPinchGain(int value) {
+        return value < 0 || value >= GAIN.length ? 3 : value;
+    }
+
+    static float pinchSensitivity(int saved) { return ZOOM_GAIN[readPinchGain(saved)]; }
 
     static int startMode(int preference, boolean supportsHands) {
         if (preference == 1 && !supportsHands) return 0;
@@ -157,6 +185,34 @@ final class RemotePanel extends LinearLayout {
             round(color,radius,scale),null));
     }
 
+    // Unity's phone window can use software drawing, where clipToOutline is ignored.
+    private final class TrackSurface extends LinearLayout {
+        private final Path inside = new Path();
+
+        TrackSurface() {
+            super(activity);
+            setOrientation(VERTICAL);
+            GradientDrawable frame = round(0xff24262e,28,scale);
+            frame.setStroke(dp(1),0x1cffffff);
+            setBackground(frame);
+            setPadding(dp(1),dp(1),dp(1),dp(1));
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+            super.onSizeChanged(w,h,oldW,oldH);
+            inside.rewind();
+            float inset = dp(1), radius = dp(28)-inset;
+            inside.addRoundRect(inset,inset,w-inset,h-inset,radius,radius,Path.Direction.CW);
+        }
+
+        @Override protected void dispatchDraw(Canvas canvas) {
+            int saved = canvas.save();
+            canvas.clipPath(inside);
+            super.dispatchDraw(canvas);
+            canvas.restoreToCount(saved);
+        }
+    }
+
     private <T extends View> T add(LinearLayout parent, T view, int size, int gap) {
         boolean row = parent.getOrientation() == HORIZONTAL;
         int pixels = size < 0 ? LayoutParams.WRAP_CONTENT : dp(size);
@@ -173,7 +229,7 @@ final class RemotePanel extends LinearLayout {
         return bar;
     }
 
-    private TextView text(LinearLayout parent, String label, int size, int color, int height, int gap) {
+    private TextView text(LinearLayout parent, String label, float size, int color, int height, int gap) {
         TextView v = add(parent,new TextView(activity),height,gap);
         v.setText(label);
         v.setTextSize(size);
@@ -264,6 +320,7 @@ final class RemotePanel extends LinearLayout {
     }
 
     void switchFailed(boolean active) {
+        if (airSession < -1) air = false;
         if (page.equals("calibrating")) page = "settings";
         hands = active;
         if (!desktopMode()) mode = active ? 1 : 0;
@@ -286,6 +343,51 @@ final class RemotePanel extends LinearLayout {
 
     boolean desktopMode() { return mode >= 2 || pending >= 2; }
 
+    void aim(float x, float y) {
+        if (pad != null && airSession < -1 && (mouseMenu == null || x < 0)) pad.aim(x,y);
+    }
+
+    private void centerAir() {
+        if (!pc.airSupported() || pad == null) return;
+        pad.stopAim();
+        airSession = --nextAirSession;
+    }
+
+    private final BroadcastReceiver power = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            int max = intent.getIntExtra(BatteryManager.EXTRA_SCALE,100);
+            int value = intent.getIntExtra(BatteryManager.EXTRA_LEVEL,-1);
+            level = value < 0 || max <= 0 ? -1 : Math.min(100,Math.round(100f*value/max));
+            int status = intent.getIntExtra(BatteryManager.EXTRA_STATUS,0);
+            charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL;
+            updateBattery();
+        }
+    };
+
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        activity.registerReceiver(power,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        airSession = 0;
+        activity.unregisterReceiver(power);
+        closeMouseMenu();
+        super.onDetachedFromWindow();
+    }
+
+    private void updateBattery() {
+        if (battery == null) return;
+        battery.setVisibility(level < 0 ? GONE : VISIBLE);
+        if (level < 0) return;
+        int color = level <= 20 ? 0xffff9b74 : charging ? GREEN : 0xffadb0bb;
+        battery.setText(level+"%");
+        battery.setTextColor(color);
+        battery.setContentDescription("Beam battery "+level+"%"+(charging ? ", charging" : ""));
+        battery.setCompoundDrawablePadding(dp(charging ? 1 : 4));
+        battery.setCompoundDrawables(charging ? null : glyph(BATTERY,color),null,charging ? glyph(CHARGE,color) : null,null);
+    }
+
     void dismissKeyboard() {
         if (keyboard == null) return;
         keyboard.dismiss();
@@ -303,6 +405,9 @@ final class RemotePanel extends LinearLayout {
     }
 
     void drawPage() {
+        airSession = 0;
+        closeMouseMenu();
+        battery = null;
         dismissKeyboard();
         cancelPad();
         leadLabel = null;
@@ -310,6 +415,13 @@ final class RemotePanel extends LinearLayout {
         deviceLabel = trackingLabel = detailLabel = sound = resumeButton = gear = responseLabel = null;
         microphoneButton = null;
         removeAllViews();
+        if (page.equals("remote"))
+            setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{0xff202127,0xff121318,0xff17181e}));
+        else {
+            setBackgroundColor(NIGHT);
+            setPadding(dp(16),dp(14),dp(16),dp(14));
+        }
         switch (page) {
             case "remote": pc.back.set(null); remote(); break;
             case "quick":
@@ -328,6 +440,7 @@ final class RemotePanel extends LinearLayout {
             case "pair": pairPage(); break;
             case "prediction": predictionPage(); break;
             case "zoom": zoomPage(); break;
+            case "air": airPage(); break;
             case "access": case "glasses": case "bluetooth": permissionPage(); break;
             case "end":
                 title("End stream?");
@@ -523,6 +636,7 @@ final class RemotePanel extends LinearLayout {
         row(list,"Keyboard & mouse","Send input to "+name,state,pc.connected(),() -> pair(-1));
         deviceLabel = row(list,"Bluetooth devices",pc.peripherals(),"Manage",false,() -> permission("bluetooth"));
         if (!first) {
+            row(list,"Air mouse",relativeAir ? "Windows AR Space" : "Desktop",AIR_SPEED[airSpeed],false,() -> go("air"));
             row(list,"Pinch zoom","Touchpad · "+GAIN[gain],ZOOM[zoom],false,() -> go("zoom"));
             row(list,"Mouse prediction","Experimental · mouse and touchpad",
                 pc.connected() && !pc.motionSupported() ? "Update PC" : PREDICTION[pc.prediction()],
@@ -605,6 +719,36 @@ final class RemotePanel extends LinearLayout {
             });
         }
         button(this,"Cancel",48,10,back(() -> { pc.action("cancelAim"); go("settings"); }));
+    }
+
+    private void airPage() {
+        title("Air mouse");
+        LinearLayout list = scroll();
+        text(list,"POINTER MODE",12,GRAY,-1,20);
+        for (int i=0;i<2;i++) {
+            boolean relative = i == 0;
+            row(list,relative ? "Windows AR Space" : "Desktop",
+                relative ? "Move from the current cursor" : "Aim on the primary display",
+                relative == relativeAir ? "Selected" : "",relative == relativeAir,() -> {
+                    relativeAir = relative;
+                    settings.edit().putBoolean("relativeAir",relative).apply();
+                    drawPage();
+                });
+        }
+        text(list,"SENSITIVITY",12,GRAY,-1,20);
+        LinearLayout levels = line(list,48,10);
+        for (int i=0;i<AIR_SPEED.length;i++) {
+            int value = i;
+            TextView level = button(levels,AIR_SPEED[i],0,i == 0 ? 0 : 4,() -> {
+                airSpeed = value;
+                settings.edit().putInt("airSpeed",value).apply();
+                drawPage();
+            });
+            if (i == airSpeed) level.setTextColor(ORANGE);
+        }
+        text(list,relativeAir ? "Center Air Mouse makes your current grip neutral without moving the cursor." :
+            "Center Air Mouse aligns your current grip with the center of the screen.",14,GRAY,-1,16);
+        primary("Done",back(() -> go("settings")));
     }
 
     private void zoomPage() {
@@ -694,12 +838,21 @@ final class RemotePanel extends LinearLayout {
         LinearLayout list = scroll();
         String message = bt ? "Put the keyboard or mouse in pairing mode. In Bluetooth settings, choose Pair new device, then select it. Return here when done."
             : win ? "Choose ALVR Beam - Win & Alt shortcuts in Android Accessibility. This allows the service to observe key events. Win, Alt+Tab, Alt+Shift+Tab and Alt+Esc go to your PC only while the paired stream is in focus. It does not read the screen or save keystrokes."
-            : "Allow ALVR Beam to display over other apps so your glasses can keep streaming while you use the phone. PC input pauses when you leave ALVR Beam.";
+            : "Allow display over other apps, then use Keep streaming in glasses to minimize on supported XREAL devices. PC input and microphone pause when you leave.";
         text(list,message,16,GRAY,-1,24);
         boolean on = win ? accessibility() : !bt && Settings.canDrawOverlays(activity);
         TextView state = text(list,bt ? pc.peripherals() : on ? "Enabled" : "Not enabled",15,on ? GREEN : ORANGE,-1,22);
         if (bt) deviceLabel = state;
-        primary(bt ? "Open Bluetooth" : win ? "Open Accessibility" : "Open display permission",() -> {
+        if (!bt && !win && on) {
+            primary("Keep streaming in glasses",() -> {
+                go("remote");
+                pc.action("quickBackground");
+                postDelayed(() -> {
+                    if (isShown() && activity.hasWindowFocus())
+                        Toast.makeText(activity,"XREAL did not enter glasses-only mode.",Toast.LENGTH_SHORT).show();
+                },1800);
+            });
+        } else primary(bt ? "Open Bluetooth" : win ? "Open Accessibility" : "Open display permission",() -> {
             Intent intent = new Intent(bt ? Settings.ACTION_BLUETOOTH_SETTINGS :
                 win ? Settings.ACTION_ACCESSIBILITY_SETTINGS : Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
             if (!win && !bt) intent.setData(Uri.parse("package:"+activity.getPackageName()));
@@ -766,7 +919,9 @@ final class RemotePanel extends LinearLayout {
 
     private void updateResume() {
         boolean missing = !pc.connected() || !accessibility() || !Settings.canDrawOverlays(activity);
-        gear.setCompoundDrawables(null,glyph(4,missing ? ORANGE : WHITE),null,null);
+        gear.setCompoundDrawables(null,glyph(4,WHITE),null,null);
+        gear.setActivated(missing);
+        gear.invalidate();
         resumeButton.setVisibility(!pc.connected() && (pc.paired() || pc.needsReset()) ? VISIBLE : GONE);
         resumeButton.setEnabled(!pc.busy());
         resumeButton.setText(pc.needsReset() ? "Review PC pairing" : pc.busy() ?
@@ -774,30 +929,106 @@ final class RemotePanel extends LinearLayout {
             "Resume keyboard & mouse");
     }
 
+    private void closeMouseMenu() {
+        if (mouseMenu == null) return;
+        pc.removeView(mouseMenu);
+        mouseMenu = null;
+        mouseArrow.setRotation(0);
+        if (pad != null && airSession < -1) pad.resumeAim();
+        pc.back.set(null);
+    }
+
+    private void showMouseMenu(View tab) {
+        if (mouseMenu != null) return;
+        if (pad != null) pad.pauseAim();
+        mouseArrow.setRotation(180);
+        mouseMenu = new FrameLayout(activity);
+        Runnable dismiss = back(this::closeMouseMenu);
+        mouseMenu.setOnClickListener(v -> dismiss.run());
+        LinearLayout list = new LinearLayout(activity);
+        list.setOrientation(VERTICAL);
+        GradientDrawable shape = round(0xff262731,18,scale);
+        shape.setStroke(dp(1),0xff474852);
+        list.setBackground(shape);
+        list.setElevation(dp(14));
+        list.setPadding(dp(6),dp(6),dp(6),dp(6));
+        for (int i=0;i<2;i++) {
+            boolean useAir = i == 1;
+            boolean selected = useAir == air;
+            int color = selected ? 0xffff926c : WHITE;
+            LinearLayout row = line(list,64,0);
+            row.setPadding(dp(11),0,dp(11),0);
+            if (selected) row.setBackground(round(0x16ff794c,13,scale));
+            row.setSelected(selected);
+            String title = useAir ? "Air mouse" : "Trackpad";
+            row.setContentDescription(title);
+            text(row,"",12,color,22,0).setCompoundDrawables(glyph(useAir ? AIR : 2,color),null,null,null);
+            LinearLayout labels = add(row,new LinearLayout(activity),0,11);
+            labels.setOrientation(VERTICAL);
+            labels.setGravity(Gravity.CENTER_VERTICAL);
+            text(labels,title,14,color,-1,0).setTypeface(Typeface.DEFAULT_BOLD);
+            text(labels,useAir ? "Point the Beam to aim" : "Slide to move the cursor",11.5f,0xffadb0bb,-1,3);
+            if (selected) text(row,"",12,color,17,0).setCompoundDrawables(glyph(CHECK,color),null,null,null);
+            row.setOnClickListener(v -> {
+                closeMouseMenu();
+                if (air == useAir && mode == 2 && pc.connected()) return;
+                air = useAir;
+                settings.edit().putBoolean("airMouse",air).apply();
+                if (mode == 2 && pc.connected()) drawPage();
+                else select(2);
+            });
+        }
+        int[] pos = new int[2], base = new int[2];
+        tab.getLocationInWindow(pos);
+        pc.getLocationInWindow(base);
+        FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(dp(230),-2);
+        p.leftMargin = Math.max(0,pos[0]-base[0]-pc.getPaddingLeft()+tab.getWidth()-dp(202));
+        p.topMargin = pos[1]-base[1]-pc.getPaddingTop()+tab.getHeight()+dp(10);
+        mouseMenu.addView(list,p);
+        pc.addView(mouseMenu,new FrameLayout.LayoutParams(-1,-1));
+    }
+
     private void remote() {
+        int inset = Math.round(getResources().getDisplayMetrics().widthPixels*.05f);
+        setPadding(inset,dp(12),inset,dp(9));
         LinearLayout bar = line(this,48,0);
         LinearLayout label = add(bar,new LinearLayout(activity),0,0);
         label.setOrientation(VERTICAL);
         label.setGravity(Gravity.CENTER_VERTICAL);
-        TextView host = text(label,"●  "+name,17,WHITE,-1,0);
-        host.setSingleLine();
+        LinearLayout title = line(label,24,0);
+        TextView host = text(title,name,18,WHITE,0,0);
+        host.setCompoundDrawables(glyph(DOT,GREEN),null,null,null);
+        host.setCompoundDrawablePadding(dp(8));
+        host.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        host.setMaxLines(1);
         host.setTypeface(Typeface.DEFAULT_BOLD);
-        trackingLabel = text(label,tracking,12,GRAY,-1,3);
+        host.setLetterSpacing(-.04f);
+        host.setAutoSizeTextTypeUniformWithConfiguration(13,18,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        battery = text(title,"",11,GRAY,-1,8);
+        battery.setTypeface(Typeface.DEFAULT_BOLD);
+        updateBattery();
+        trackingLabel = text(label,tracking,13,0xffadb0bb,-1,3);
+        trackingLabel.setCompoundDrawables(glyph(GLASSES,0xffadb0bb),null,null,null);
+        trackingLabel.setCompoundDrawablePadding(dp(5));
         trackingLabel.setSingleLine();
         trackingLabel.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-        TextView quickSettings = button(bar,"",48,5,() -> {
+        TextView quickSettings = button(bar,"",42,10,() -> {
             if (keyboard != null) keyboard.finishTyping();
             go("quick");
         });
-        quickSettings.setPadding(0,dp(12),0,0);
+        quickSettings.setPadding(0,dp(10),0,0);
         quickSettings.setContentDescription("Quick settings");
         quickSettings.setCompoundDrawables(null,glyph(10,WHITE),null,null);
-        gear = button(bar,"",48,6,() -> go("settings"));
-        gear.setPadding(0,dp(12),0,0);
+        gear = button(bar,"",42,10,() -> go("settings"));
+        gear.setPadding(0,dp(10),0,0);
         gear.setContentDescription("Settings");
-        TextView end = button(bar,"",48,8,() -> go("end"));
-        end.setCompoundDrawables(null,glyph(5,0xffff9483),null,null);
-        end.setPadding(0,dp(12),0,0);
+        TextView end = button(bar,"",42,10,() -> go("end"));
+        end.setCompoundDrawables(null,glyph(5,0xffff8978),null,null);
+        end.setPadding(0,dp(10),0,0);
+        for (TextView icon : new TextView[]{quickSettings,gear,end}) {
+            ((LayoutParams)icon.getLayoutParams()).height = dp(42);
+            surface(icon,icon == end ? 0x14ff7066 : 0x0cffffff,21);
+        }
         end.setContentDescription("End stream");
         resumeButton = button(this,"",46,10,() -> {
             if (pc.needsReset()) pair(-1);
@@ -805,18 +1036,45 @@ final class RemotePanel extends LinearLayout {
         });
         resumeButton.setTextColor(ORANGE);
         updateResume();
-        LinearLayout tabs = line(this,72,16);
-        tabs.setBackground(round(0xff0c0d12,18,scale));
-        tabs.setPadding(dp(4),dp(4),dp(4),dp(4));
+        LinearLayout tabs = line(this,78,19);
+        tabs.setBackground(round(0x7a08090d,21,scale));
+        tabs.setPadding(dp(6),dp(6),dp(6),dp(6));
         for (int i = 0; i < MODES.length; i++) {
-            int id = i, color = mode == i ? ORANGE : GRAY;
-            TextView tab = button(tabs,MODES[i],0,0,() -> select(id));
+            int id = i, color = mode == i ? 0xffff8963 : 0xffbec1cb;
+            boolean showAir = i == 2 && air;
+            TextView tab = button(tabs,showAir ? "Air mouse" : MODES[i],0,i == 0 ? 0 : 2,() -> select(id));
             tab.setTextSize(12);
+            tab.setSingleLine();
+            tab.setAutoSizeTextTypeUniformWithConfiguration(9,12,1,android.util.TypedValue.COMPLEX_UNIT_SP);
             tab.setTextColor(color);
-            tab.setCompoundDrawablePadding(dp(4));
-            tab.setCompoundDrawables(null,glyph(i,color),null,null);
-            surface(tab,mode == i ? 0xff39251f : 0x00000000,14);
+            tab.setPadding(0,dp(11),0,dp(9));
+            tab.setCompoundDrawablePadding(dp(6));
+            Drawable icon = glyph(showAir ? AIR : i,color);
+            if (i == 2) icon.setBounds(-dp(6),0,dp(16),dp(22));
+            tab.setCompoundDrawables(null,icon,null,null);
+            tab.setBackground(null);
+            if (mode == i) {
+                GradientDrawable face = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                    new int[]{0x27ff7840,0x12ff673b});
+                face.setCornerRadius(dp(16));
+                face.setStroke(dp(1),0x37ff8043);
+                tab.setBackground(face);
+            }
             tab.setSelected(i == mode);
+            if (i == 2) {
+                LayoutParams layout = (LayoutParams)tab.getLayoutParams();
+                layout.weight = 1.18f;
+                tabs.removeView(tab);
+                FrameLayout frame = new FrameLayout(activity);
+                tabs.addView(frame,layout);
+                frame.addView(tab,new FrameLayout.LayoutParams(-1,-1));
+                TextView arrow = new TextView(activity);
+                arrow.setContentDescription("Choose mouse mode");
+                arrow.setBackground(glyph(DOWN,mode == i ? color : WHITE));
+                arrow.setOnClickListener(v -> showMouseMenu(frame));
+                frame.addView(arrow,new FrameLayout.LayoutParams(dp(32),dp(38),Gravity.TOP|Gravity.END));
+                mouseArrow = arrow;
+            }
             if (i == 1 && !supported) { tab.setEnabled(false); tab.setAlpha(.35f); }
         }
         if (desktopMode() && !pc.connected()) {
@@ -828,52 +1086,80 @@ final class RemotePanel extends LinearLayout {
             keyboardPage();
             return;
         }
-        String padHint = zoom == 1 || pc.zoomSupported() ?
-            "Hold to drag  ·  Pinch to zoom  "+GAIN[gain] : "Hold to drag  ·  Update PC for zoom";
-        detailLabel = text(this,mode == 2 ? padHint : detail,13,GRAY,32,5);
-        detailLabel.setGravity(Gravity.CENTER);
-        pad = add(this,new RemotePad(pc,mode,ZOOM_GAIN[gain],zoom == 1,this::updatePadModifiers),0,4);
+        boolean airMode = mode == 2 && air;
+        if (airMode && !pc.airSupported()) {
+            text(this,"Update ALVR Beam Streamer for Air mouse, or choose Trackpad from the arrow above.",16,GRAY,0,18);
+            return;
+        }
+        LinearLayout track = this;
+        if (mode == 2) {
+            track = add(this,new TrackSurface(),0,20);
+        } else {
+            detailLabel = text(this,detail,13,GRAY,32,5);
+            detailLabel.setGravity(Gravity.CENTER);
+        }
+        String zoomHint = zoom == 1 || pc.zoomSupported() ? "Pinch to zoom "+GAIN[gain] : "Update PC for zoom";
+        pad = add(track,new RemotePad(pc,mode,pinchSensitivity(gain),zoom == 1,this::updatePadModifiers,
+            airMode,zoomHint,relativeAir,AIR_GAIN[airSpeed]),0,mode == 2 ? 0 : 4);
         if (mode == 0) {
             TextView beam = button(this,"Center Beam",50,8,() -> pc.action("centerBeam"));
             beam.setTextColor(ORANGE);
         } else if (mode == 2) {
-            TextView hint = text(this,"Swipe down to lock · Tap the locked key to release",12,GRAY,22,6);
+            TextView hint = text(track,"Swipe down to lock · Tap the locked key to release",12,0xffadb0bb,27,0);
             hint.setGravity(Gravity.CENTER);
-            LinearLayout strip = line(this,46,4);
+            hint.setMaxLines(1);
+            hint.setAutoSizeTextTypeUniformWithConfiguration(9,12,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+            LinearLayout strip = line(track,44,0);
             for (int i = 0; i < modifiers.length; i++) padModifier(strip,i,pad.modifiers);
             updatePadModifiers();
-            LinearLayout clicks = line(this,54,8);
-            mouseButton(clicks,"Left click",0,pad.left);
-            mouseButton(clicks,"Right click",10,pad.right);
+            add(track,new View(activity),1,0).setBackgroundColor(0x16ffffff);
+            LinearLayout clicks = line(track,58,0);
+            if (airMode) {
+                clicks.setGravity(Gravity.CENTER);
+                TextView reset = text(clicks,"Center Air Mouse",14,0xffff926c,-1,0);
+                reset.setTypeface(Typeface.DEFAULT_BOLD);
+                reset.setCompoundDrawablePadding(dp(8));
+                reset.setCompoundDrawables(glyph(6,0xffff926c,18),null,null,null);
+                clicks.setContentDescription("Center Air Mouse");
+                clicks.setOnClickListener(v -> centerAir());
+                centerAir();
+            } else {
+                mouseButton(clicks,"Left click",0,pad.left);
+                add(clicks,new View(activity),1,0).setBackgroundColor(0x16ffffff);
+                mouseButton(clicks,"Right click",0,pad.right);
+            }
         }
-        LinearLayout quick = line(this,66,16);
-        TextView center = quickButton(quick,"Recenter",() -> pc.action("center"));
+        LinearLayout quick = line(this,77,20);
+        TextView center = quickButton(quick,"Recenter View",() -> pc.action("center"));
         center.setContentDescription("Recenter View");
-        TextView steam = quickButton(quick,"SteamVR",() -> pc.action("steam"));
-        if (desktopMode()) { steam.setEnabled(false); steam.setAlpha(.35f); }
+        TextView steam = quickButton(quick,desktopMode() ? "VR paused" : "SteamVR",() -> pc.action("steam"));
+        if (desktopMode()) steam.setEnabled(false);
         sound = quickButton(quick,"",() -> pc.action("mute"));
         microphoneButton = quickButton(quick,"",this::toggleMicrophone);
         updateSpeaker();
         microphone(microphoneState);
         center.setCompoundDrawables(null,glyph(6,WHITE),null,null);
-        steam.setCompoundDrawables(null,glyph(7,WHITE),null,null);
+        if (!desktopMode()) steam.setCompoundDrawables(null,glyph(7,WHITE),null,null);
     }
 
     private TextView quickButton(LinearLayout row, String title, Runnable click) {
-        TextView view = button(row,title,0,row.getChildCount() == 0 ? 0 : 8,click);
-        view.setPadding(dp(2),dp(10),dp(2),dp(9));
-        view.setCompoundDrawablePadding(dp(5));
+        TextView view = button(row,title,0,row.getChildCount() == 0 ? 0 : 10,click);
+        surface(view,0xff24262e,16);
+        view.setPadding(dp(1),dp(15),dp(1),dp(14));
+        view.setCompoundDrawablePadding(dp(7));
         view.setMaxLines(1);
         view.setAutoSizeTextTypeUniformWithConfiguration(9,12,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         return view;
     }
 
     private void padModifier(LinearLayout row, int index, PadModifiers keys) {
-        TextView key = button(row,MODIFIER_NAMES[index],0,index == 0 ? 0 : 6,() -> {
+        TextView key = button(row,MODIFIER_NAMES[index],0,index == 0 ? 0 : 4,() -> {
             keys.press(index);
             keys.release(index,true);
         });
         modifiers[index] = key;
+        key.setTextSize(13);
+        surface(key,0xff343742,8);
         key.setTextColor(GRAY);
         key.setCompoundDrawablePadding(dp(2));
         key.setOnTouchListener(new View.OnTouchListener() {
@@ -922,13 +1208,14 @@ final class RemotePanel extends LinearLayout {
             key.setTextColor(locked ? GREEN : active ? ORANGE : GRAY);
             key.setCompoundDrawables(locked ? glyph(9,GREEN) : null,null,null,null);
             key.setContentDescription(MODIFIER_NAMES[i]+(locked ? ", locked, tap to unlock" : active ? ", active" : ""));
-            surface(key,locked ? 0xff173b32 : active ? 0xff462820 : TILE,12);
+            surface(key,locked ? 0xff173b32 : active ? 0xff462820 : 0xff343742,8);
         }
     }
 
     private void mouseButton(LinearLayout row, String title, int gap, PadButton input) {
         // Keep click activation for keyboard/accessibility, but touch needs both edges.
         TextView key = button(row,title,0,gap,() -> input.tap(SystemClock.uptimeMillis()));
+        key.setBackground(null);
         key.setOnTouchListener((view,event) -> {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
@@ -994,20 +1281,42 @@ final class RemotePanel extends LinearLayout {
     }
 
     private Drawable glyph(int id, int color) {
+        return glyph(id,color,id == DOWN ? 14 : id == DOT ? 7 : id == BATTERY ? 20 :
+            id == CHARGE ? 12 : id == GLASSES ? 18 : id == CHECK || id == 9 ? 17 : 22);
+    }
+
+    private Drawable glyph(int id, int color, int size) {
         Drawable d = new Drawable() {
             @Override public void draw(Canvas canvas) {
                 canvas.save();
                 canvas.translate(getBounds().exactCenterX(),getBounds().exactCenterY());
-                canvas.scale(scale,scale);
-                symbol(canvas,id,color);
+                float unit = scale*size/24;
+                canvas.scale(unit,unit);
+                if (id == BATTERY) {
+                    Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    p.setColor(color);
+                    p.setStyle(Paint.Style.STROKE);
+                    p.setStrokeWidth(1.5f);
+                    canvas.scale(24f/26,24f/26);
+                    canvas.drawRoundRect(-12.25f,-6.25f,8.75f,6.25f,3.5f,3.5f,p);
+                    p.setStyle(Paint.Style.FILL);
+                    canvas.drawRoundRect(10.5f,-2,12.5f,2,1,1,p);
+                    canvas.drawRoundRect(-10,-4,-10+level*.165f,4,1.5f,1.5f,p);
+                } else symbol(canvas,id,color);
+                if (id == 4 && gear != null && gear.isActivated()) {
+                    Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    dot.setColor(0xff1e1f26);
+                    canvas.drawCircle(16,-16,6,dot);
+                    dot.setColor(0xffff673b);
+                    canvas.drawCircle(16,-16,4,dot);
+                }
                 canvas.restore();
             }
             @Override public void setAlpha(int alpha) {}
             @Override public void setColorFilter(ColorFilter filter) {}
             @Override @SuppressWarnings("deprecation") public int getOpacity() { return PixelFormat.TRANSLUCENT; }
         };
-        int size = dp(id == 9 ? 17 : 24);
-        d.setBounds(0,0,size,size);
+        d.setBounds(0,0,dp(size),dp(size));
         return d;
     }
 
@@ -1017,8 +1326,42 @@ final class RemotePanel extends LinearLayout {
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeJoin(Paint.Join.ROUND);
         p.setStrokeCap(Paint.Cap.ROUND);
-        p.setStrokeWidth(1.65f);
-        if (id == 0) {
+        p.setStrokeWidth(1.8f);
+        if (id == AIR) {
+            Path path = new Path();
+            path.moveTo(-7,-8); path.lineTo(5,1); path.lineTo(-1,2); path.lineTo(-4,8); path.close();
+            path.moveTo(1,-8); path.cubicTo(4.64f,-7.55f,7.55f,-4.64f,8,-1);
+            path.moveTo(1,-4); path.cubicTo(2.48f,-3.65f,3.65f,-2.48f,4,-1);
+            canvas.drawPath(path,p);
+        } else if (id == MOUSE) {
+            canvas.drawRoundRect(-7,-10,7,10,7,7,p);
+            canvas.drawLine(0,-6,0,-2,p);
+        } else if (id == DOWN || id == CHECK) {
+            Path path = new Path();
+            if (id == DOWN) {
+                p.setStrokeWidth(2.5f);
+                path.moveTo(-6,-3); path.lineTo(0,3); path.lineTo(6,-3);
+            } else {
+                path.moveTo(-8,0); path.lineTo(-3,5); path.lineTo(8,-6);
+            }
+            canvas.drawPath(path,p);
+        } else if (id == GLASSES) {
+            canvas.drawLines(new float[]{-10,-3,-7,-7,10,-3,7,-7},p);
+            Path path = new Path();
+            path.moveTo(-10,-2); path.quadTo(-6,-4,0,-2); path.quadTo(6,-4,10,-2);
+            path.lineTo(9,4); path.quadTo(8,6,3,5); path.lineTo(1,1); path.lineTo(-1,1);
+            path.lineTo(-3,5); path.quadTo(-8,6,-9,4); path.close();
+            canvas.drawPath(path,p);
+        } else if (id == CHARGE) {
+            p.setStyle(Paint.Style.FILL);
+            Path path = new Path();
+            path.moveTo(2,-11); path.lineTo(-8,2); path.lineTo(-1,2); path.lineTo(-2,11);
+            path.lineTo(8,-2); path.lineTo(1,-2); path.close();
+            canvas.drawPath(path,p);
+        } else if (id == DOT) {
+            p.setStyle(Paint.Style.FILL);
+            canvas.drawCircle(0,0,12,p);
+        } else if (id == 0) {
             Path path = new Path();
             path.moveTo(-7,-9); path.lineTo(8,1); path.lineTo(1,2); path.lineTo(-2,9); path.close();
             canvas.drawPath(path,p);
@@ -1032,11 +1375,14 @@ final class RemotePanel extends LinearLayout {
             canvas.drawPath(path,p);
         } else if (id == 4) {
             canvas.drawCircle(0,0,3,p);
-            canvas.drawCircle(0,0,8,p);
-            for (int i=0; i<8; i++) {
-                canvas.drawLine(0,8,0,10,p);
-                canvas.rotate(45);
-            }
+            Path path = new Path();
+            path.moveTo(-2,-10);
+            float[] outline = {-2.8f,-7.5f,-4.6f,-6.6f,-7.2f,-7.1f,-9.4f,-3.1f,-7.5f,-1.1f,-7.5f,1.1f,
+                -9.4f,3.1f,-7.2f,7.1f,-4.6f,6.6f,-2.8f,7.5f,-2,10,2,10,2.8f,7.5f,4.6f,6.6f,
+                7.2f,7.1f,9.4f,3.1f,7.5f,1.1f,7.5f,-1.1f,9.4f,-3.1f,7.2f,-7.1f,4.6f,-6.6f,2.8f,-7.5f,2,-10};
+            for (int i=0;i<outline.length;i+=2) path.lineTo(outline[i],outline[i+1]);
+            path.close();
+            canvas.drawPath(path,p);
         } else if (id == 5) {
             canvas.drawArc(-8,-8,8,8,-52,284,false,p);
             canvas.drawLine(0,-10,0,0,p);
@@ -1086,16 +1432,17 @@ final class RemotePanel extends LinearLayout {
                 canvas.drawLine(-9,-9,9,9,p);
             }
         } else {
-            canvas.drawRoundRect(-10,-7,10,7,2,2,p);
             if (id == 2) {
-                canvas.drawLine(-10,2,10,2,p);
-                canvas.drawLine(0,2,0,7,p);
+                canvas.drawRoundRect(-10,-8,10,8,3,3,p);
+                canvas.drawLine(-10,3,10,3,p);
+                canvas.drawLine(0,3,0,8,p);
             } else {
-                for (int x=-6; x<=6; x+=3) {
-                    canvas.drawPoint(x,-3,p);
-                    canvas.drawPoint(x,0,p);
+                canvas.drawRoundRect(-10.5f,-7,10.5f,7,2.5f,2.5f,p);
+                for (float x=-7; x<=7; x+=3.5f) {
+                    canvas.drawLine(x,-3,x+.1f,-3,p);
+                    canvas.drawLine(x,0,x+.1f,0,p);
                 }
-                canvas.drawLine(-4,4,4,4,p);
+                canvas.drawLine(-4,3.5f,4,3.5f,p);
             }
         }
     }

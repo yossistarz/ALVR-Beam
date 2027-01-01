@@ -2,7 +2,8 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <Product>ALVR Beam Streamer</Product>
-    <Version>0.16.1</Version>
+    <Version>0.16.2</Version>
+    <ApplicationIcon>Beam.ico</ApplicationIcon>
     <AssemblyTitle>ALVR Beam Streamer</AssemblyTitle>
     <Description>ALVR Beam Streamer</Description>
     <TargetFramework>net10.0-windows</TargetFramework>
@@ -12,6 +13,7 @@
     <PlatformTarget>x64</PlatformTarget>
   </PropertyGroup>
   <ItemGroup>
+    <Resource Include="Beam.ico" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
     <EmbeddedResource Include="..\Beam\Assets\StreamingAssets\Panels\*.css;..\Beam\Assets\StreamingAssets\Panels\*.js;..\Beam\Assets\StreamingAssets\Panels\*.html"
                       LogicalName="Panels.%(Filename)%(Extension)" />

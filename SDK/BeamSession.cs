@@ -19,6 +19,9 @@ namespace AlvrBeam
         public float LeftTrigger, RightTrigger;
         public Vector2 Stick;
         public bool StickTouched, Menu;
+        internal int TrackingFlags;
+        public int TrackingMode => (TrackingFlags & 0x30) == 0x20 ? 6 : (TrackingFlags & 0x30) == 0x10 ? 3 : 0;
+        public bool PositionTracked => TrackingMode == 6 && (TrackingFlags & 0x40) != 0;
     }
 
     public sealed class BeamSession : IDisposable
@@ -96,6 +99,28 @@ namespace AlvrBeam
             return true;
         }
 
+        long lastTurn, turnGeneration, turnTime;
+
+        // Opt in only while a Direct producer owns a focused pointing surface.
+        // X is right and Y is down, in degrees since the previous read.
+        public Vector2 ReadAirTurn(bool focused)
+        {
+            if (view == IntPtr.Zero || !Streaming || !Direct || generation == 0 ||
+                Marshal.ReadInt64(view,16) != generation) return Vector2.zero;
+            long now = GetTickCount64();
+            long total = Marshal.ReadInt64(view,2256);
+            long previous = lastTurn;
+            lastTurn = total;
+            bool continuous = focused && generation == turnGeneration && now - turnTime <= 200;
+            turnGeneration = focused ? generation : 0;
+            turnTime = now;
+            Marshal.WriteInt64(view,2248,now);
+            Marshal.WriteInt64(view,2240,turnGeneration);
+            if (!continuous) return Vector2.zero;
+            return new Vector2(unchecked((int)(total >> 32) - (int)(previous >> 32)),
+                unchecked((int)total - (int)previous)) / 96f;
+        }
+
         Pose PoseAt(int i) => new Pose(new Vector3(data[i+4],data[i+5],-data[i+6]),
             new Quaternion(-data[i],-data[i+1],data[i+2],data[i+3]));
         Vector4 FovAt(int i) => new Vector4(Mathf.Tan(data[i]),Mathf.Tan(data[i+1]),
@@ -138,6 +163,7 @@ namespace AlvrBeam
             height = h;
             frame = new BeamFrame {
                 TimestampNs = stamp, Width = w, Height = h, RefreshRate = hz,
+                TrackingFlags = mask,
                 Head = PoseAt(0), LeftEye = PoseAt(7), RightEye = PoseAt(14),
                 LeftFov = FovAt(21), RightFov = FovAt(25),
                 LeftController = (mask & 1) != 0 ? PoseAt(29) : (Pose?)null,

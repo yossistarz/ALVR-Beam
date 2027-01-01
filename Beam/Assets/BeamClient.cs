@@ -25,6 +25,9 @@ namespace Avtl
         MeshRenderer background;
         PhonePanel phone;
         TextMesh hud;
+        readonly WaitingFollow waitingFollow = new WaitingFollow();
+        readonly GlassesHandoff handoff = new GlassesHandoff();
+        Quaternion cardFacing;
         ScanSocket scan;
         UdpClient approval;
         VideoProbe probe;
@@ -59,6 +62,7 @@ namespace Avtl
 
         void OnDisable()
         {
+            waitingFollow.Reset();
             prediction.Reset();
             Application.onBeforeRender -= SampleHead;
             XREALCallbackHandler.OnXREALGlassesBrightness -= OnLevelChanged;
@@ -76,9 +80,12 @@ namespace Avtl
             rig.AddComponent<BeamClient>();
         }
 
+        public static int SavedNeckStrength(string key = "neckStrength") =>
+            Mathf.Clamp(PlayerPrefs.GetInt(key,4),0,4);
+
         void Awake()
         {
-            neckStrength = Mathf.Clamp(PlayerPrefs.GetInt("neckStrength",0),0,4);
+            neckStrength = SavedNeckStrength();
             prediction.Select((HeadPredictionMode)Mathf.Clamp(PlayerPrefs.GetInt("headPrediction",3),0,4));
             prediction.SetLimit(PlayerPrefs.GetInt("headLeadMs",0));
             Screen.sleepTimeout = SleepTimeout.NeverSleep;
@@ -132,7 +139,8 @@ namespace Avtl
                 selectedPc, alvr?.Hostname, status, error, offerManual ? ConnectAnyway : (Action)null);
             bool calibrating = live && mode != Tracking.None && input.Calibration != null;
             hud.gameObject.SetActive(!live || mode == Tracking.None || calibrating);
-            hud.transform.localPosition = calibrating ? new Vector3(0,.30f,2) : Vector3.forward * 2;
+            if (calibrating || mode == Tracking.None)
+                hud.transform.SetLocalPositionAndRotation(calibrating ? new Vector3(0,.30f,2) : Vector3.forward * 2, Quaternion.identity);
             hud.characterSize = calibrating ? .004f : .007f;
             background.enabled = live && mode != Tracking.None && !calibrating;
             hud.text = "ALVR  /  BEAM\n" + (mode == Tracking.None ? "Check tracking on Beam Pro" :
@@ -444,6 +452,7 @@ namespace Avtl
 
         void CloseStream()
         {
+            waitingFollow.Reset();
             ResetPlane();
             measureDraw = false;
             prediction.Reset();
@@ -485,6 +494,7 @@ namespace Avtl
 
         void Recenter()
         {
+            waitingFollow.Reset();
             prediction.Reset();
             origin *= Quaternion.Euler(0, -orientation.eulerAngles.y, 0);
             translation.Reset(true);
@@ -505,6 +515,7 @@ namespace Avtl
             if (mode == Tracking.None ||
                 TrackingPolicy.HoldLastView(live, Time.realtimeSinceStartup - lastTracked)) return;
             mode = Tracking.None;
+            waitingFollow.Reset();
             translation.Reset(false);
             Debug.LogWarning("[AVTL] No usable head pose for 150 ms");
             Refresh();
@@ -528,7 +539,8 @@ namespace Avtl
             }
             bool flags = head.TryGetFeatureValue(CommonUsages.trackingState, out var state);
             bool hasPosition = head.TryGetFeatureValue(CommonUsages.devicePosition, out var point)
-                && (!flags || (state & InputTrackingState.Position) != 0);
+                && (!flags || (state & InputTrackingState.Position) != 0)
+                && !float.IsNaN(point.sqrMagnitude) && !float.IsInfinity(point.sqrMagnitude);
             var active = XREALPlugin.GetTrackingType();
             bool rotationValid = flags ? (state & InputTrackingState.Rotation) != 0 :
                 !head.TryGetFeatureValue(CommonUsages.isTracked, out bool tracked) || tracked;
@@ -557,6 +569,11 @@ namespace Avtl
                 active == TrackingType.MODE_3DOF && !switching ? neckStrength * 25 : 0);
             Vector3 position = translation.Position;
             transform.SetLocalPositionAndRotation(position, orientation);
+            if (!live)
+            {
+                var relative = Quaternion.Inverse(orientation) * waitingFollow.Step(orientation,Time.realtimeSinceStartupAsDouble);
+                hud.transform.SetLocalPositionAndRotation(relative * (Vector3.forward * 2),relative);
+            }
             if (alvr?.Video == null) return;
             if (!head.TryGetFeatureValue(CommonUsages.deviceVelocity, out var linear)) linear = Vector3.zero;
             if (!head.TryGetFeatureValue(CommonUsages.deviceAngularVelocity, out var spin)) spin = Vector3.zero;
@@ -582,6 +599,12 @@ namespace Avtl
                     return;
                 }
                 var warp = translation.EffectiveWarp(phone.Warp);
+                if (alvr.WaitingCard)
+                {
+                    cardFacing = waitingFollow.Step(orientation,Time.realtimeSinceStartupAsDouble);
+                    warp = WarpMode.Rotation;
+                }
+                else waitingFollow.Reset();
 #if AVTL_MOTION
                 warp = motionWarp;
 #endif
@@ -624,7 +647,7 @@ namespace Avtl
                 else overlay.Hide();
             }
             alvr.Track(orientation, position + StandingHeight, translation.Velocity(linear,angular),
-                angular, input);
+                angular, input, active == TrackingType.MODE_6DOF, mode == Tracking.Position);
             input.AfterTracking();
         }
 
@@ -657,6 +680,11 @@ namespace Avtl
 
         void Update()
         {
+            if (handoff.EndSession(Time.realtimeSinceStartupAsDouble, GlassesOnly))
+            {
+                StopForPause();
+                return;
+            }
             Discover();
             PollLink();
             phone.AnimateScan();
@@ -669,9 +697,10 @@ namespace Avtl
             if (live)
             {
                 var calibration = input.Calibration;
-                phone.SetBackground(GlassesOnly);
+                bool backgroundOnly = GlassesOnly || handoff.Paused;
+                phone.SetBackground(backgroundOnly);
                 ReportWear();
-                if (GlassesOnly) alvr.SetMicrophone(0);
+                if (backgroundOnly) alvr.SetMicrophone(0);
                 phone.UpdateRemote(alvr);
                 if (alvr == null) return;
                 var selectedWarp = translation.EffectiveWarp(phone.Warp);
@@ -732,6 +761,7 @@ namespace Avtl
         void UpdateEye(int i,WarpMode warp)
         {
             var frame = i == 0 ? alvr.Frame.left : alvr.Frame.right;
+            if (alvr.WaitingCard) frame.rotation = Eye.Mirror(cardFacing);
             frame.Bind(stereo, i, eyes[i], projections[i], orientation, translation.Position + StandingHeight,
                 warp);
         }
@@ -746,15 +776,34 @@ namespace Avtl
 
         void OnApplicationPause(bool paused)
         {
+            waitingFollow.Reset();
             prediction.Reset();
 #if UNITY_ANDROID && !UNITY_EDITOR && !AVTL_REPLAY
             suspended=paused && !GlassesOnly;
             if (suspended) { scanPending=false; CloseHome(); }
             if (!paused && phone!=null && !live && !menuOpen && probe==null && alvr?.Running!=true) Scan();
 #endif
-            if (!paused) { configured = false; return; }
+            if (!paused)
+            {
+                handoff.Resume();
+                configured = false;
+                return;
+            }
             alvr?.SetMicrophone(0);
-            if (GlassesOnly) return;
+            if (live)
+            {
+                phone.SetBackground(true);
+                // On some phones Android pauses the controller before XREAL
+                // signals that the glasses display is still rendering.
+                handoff.Pause(Time.realtimeSinceStartupAsDouble,phone.CanBackground);
+                if (!handoff.EndSession(Time.realtimeSinceStartupAsDouble,GlassesOnly)) return;
+            }
+            else if (GlassesOnly) return;
+            StopForPause();
+        }
+
+        void StopForPause()
+        {
             if (selectedPc?.LinkId != null && (menuOpen || probe != null || alvr?.Running == true))
             {
                 CloseStream();

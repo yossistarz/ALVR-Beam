@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Windows AR Space · Edge hint</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101116;color:#f8f9ff;font:15px/1.45 "Segoe UI",sans-serif}
+main{width:min(1140px,96vw);margin:auto;padding:4vh 0}
+header,footer,.controls,.tabs,.bar,.readout,.file{display:flex;align-items:center;gap:12px}
+header,footer{justify-content:space-between;flex-wrap:wrap}
+h1{font-size:clamp(22px,3vw,32px);letter-spacing:-.04em;margin:4px 0}
+small,p{color:#afb1bf;margin:0}
+header small{color:#ff926c;font-weight:600;letter-spacing:.12em}
+button{font:inherit;font-weight:600;border:0;border-radius:10px;padding:10px 15px;background:transparent;color:#bdc0cb;cursor:pointer}
+button:hover{color:white;background:#ffffff09}
+.tabs{padding:5px;gap:2px;background:#22242e;border-radius:14px}
+[aria-pressed=true]{color:#ff9877;background:#47302d}
+#scene{margin:22px 0;position:relative;isolation:isolate;height:clamp(360px,60vh,720px);border:1px solid #ffffff22;border-radius:24px;overflow:hidden;background:linear-gradient(#151a32aa,#171932b3),url(landscape.svg) center/cover;touch-action:none;cursor:none}
+#window{position:absolute;inset:18% 18%;border-radius:10px;background:#191c27f5;box-shadow:0 25px 62px #080e235e,0 0 0 1px #daeaff50;font-size:clamp(12px,1.4vw,16px);overflow:hidden}
+.bar{background:#2a2e3b;padding:10px 16px;color:#e0e3ef}
+.bar svg{width:1.4em;fill:#ffbd4d}
+.bar span:last-child{margin-left:auto;letter-spacing:.3em}
+.body{padding:4% 5%}
+.body b{font-size:1.3em;letter-spacing:-.03em}
+.file{margin-top:2%;padding:2% 3%;background:#ffffff08;border-radius:9px}
+.file i{background:linear-gradient(160deg,#91a7f4,#474ca7);height:1.8em;width:1.6em;border-radius:5px}
+.file:nth-child(3) i{background:linear-gradient(160deg,#ffd56d,#e4784b)}
+.file:nth-child(4) i{background:linear-gradient(160deg,#5fd9bb,#2c7d90)}
+.file small{margin-left:auto}
+#glow{position:absolute;inset:0;opacity:0;transition:opacity .12s;pointer-events:none;
+background:radial-gradient(ellipse var(--w) var(--h) at var(--x) var(--y),#ffe7c49e, #ff986344 18%,#ff814418 52%,transparent)}
+#dot{position:absolute;width:11px;height:11px;border-radius:50%;background:white;box-shadow:0 0 0 2px #10162499,0 0 10px #fff8;transform:translate(-50%,-50%);pointer-events:none}
+.away #dot{opacity:0}
+.away #glow{opacity:1}
+#bounds{position:absolute;border:1px dashed #ffffff70;border-radius:12px;pointer-events:none}
+.readout{position:absolute;top:5%;left:50%;transform:translateX(-50%);color:#ffcca9;font-size:13px;background:#111321c9;border:1px solid #ffffff22;border-radius:24px;padding:7px 15px;white-space:nowrap}
+#scene:not(.away) .readout{color:#75e4ba}
+footer{padding:0 4px}
+.controls{background:#21232c;border-radius:14px;padding:12px 16px;flex-wrap:wrap}
+input{accent-color:#ff8156;max-width:26vw}
+output{color:#ff926c;min-width:3ch}
+label{display:flex;gap:6px;align-items:center}
+#status{display:block;margin-bottom:5px;font-size:17px}
+@media(max-width:640px){main{padding:18px 0}#scene{height:420px}#window{inset:20% 13%}.bar{padding:10px;gap:6px}.file{margin-top:10px;padding:10px}.file small{display:none}.controls{font-size:13px;gap:6px}button{padding:8px 12px}.tabs{width:100%;justify-content:space-around}}
+</style>
+</head>
+<body>
+<main>
+<header><div><small>WINDOWS AR SPACE</small><h1>Beam &amp; hand edge hint</h1></div>
+<div class="tabs" aria-label="Aim examples"><button data-x=".54">Inside</button><button data-x="1.02">At edge</button><button data-x="1.17">Far outside</button></div></header>
+<div id="scene" aria-label="Interactive pointer preview">
+  <div id="bounds" hidden></div>
+  <div id="window">
+    <div class="bar"><svg viewBox="0 0 24 24"><path d="M2 5h8l2 2h10v13H2z"/></svg>Project files<span>− □ ×</span></div>
+    <div class="body"><b>Recent files</b>
+      <div class="file"><i></i>Workspace notes<small>Today</small></div>
+      <div class="file"><i></i>Trip photos<small>Yesterday</small></div>
+      <div class="file"><i></i>Design references<small>Monday</small></div>
+    </div>
+    <div id="glow"></div>
+  </div>
+  <div id="dot"></div><div class="readout"></div>
+</div>
+<footer>
+  <div><strong id="status" aria-live="polite"></strong><p>Move or touch anywhere in the scene. Click to try a selection.</p></div>
+  <div class="controls"><label for="margin">Margin</label><input id="margin" type="range" min="2" max="15" value="6">
+    <output for="margin">6%</output><label><input id="show" type="checkbox">Show boundary</label></div>
+</footer>
+</main>
+<script>
+const $=s=>document.querySelector(s), scene=$('#scene'), frame=$('#window'), glow=$('#glow');
+const clamp=x=>Math.max(0,Math.min(1,x));
+let x=1.17,y=.47,away=false;
+function paint(){
+  const m=Number($('#margin').value)/100;
+  const dx=x-clamp(x),dy=y-clamp(y),gap=Math.max(Math.abs(dx),Math.abs(dy));
+  away=gap>(away?m*2/3:m);
+  scene.classList.toggle('away',away);
+  const edge=gap>0;
+  $('.readout').textContent=away?'Hint only · Clicks off':edge?'Edge · Clickable':'Inside · Clickable';
+  $('#status').textContent=away?'The glow points toward your aim.':edge?'You can still select edge controls.':'The pointer follows your aim.';
+  const vertical=Math.abs(dx)>=Math.abs(dy);
+  const px=clamp(x)*frame.offsetWidth,py=clamp(y)*frame.offsetHeight;
+  $('#dot').style.left=frame.offsetLeft+px+'px';
+  $('#dot').style.top=frame.offsetTop+py+'px';
+  for(const [key,value] of Object.entries({x:px,y:py,w:frame.offsetWidth*(vertical?.045:.21),h:frame.offsetHeight*(vertical?.21:.045)}))
+    glow.style.setProperty('--'+key,value+'px');
+  $('output').textContent=Math.round(m*100)+'%';
+  const boundary=$('#bounds');
+  boundary.hidden=!$('#show').checked;
+  Object.assign(boundary.style,{left:frame.offsetLeft-m*frame.offsetWidth+'px',top:frame.offsetTop-m*frame.offsetHeight+'px',
+    width:frame.offsetWidth*(1+2*m)+'px',height:frame.offsetHeight*(1+2*m)+'px'});
+}
+function point(e){
+  const r=frame.getBoundingClientRect();
+  x=(e.clientX-r.left)/r.width;y=(e.clientY-r.top)/r.height;
+  document.querySelectorAll('.tabs button').forEach(b=>b.setAttribute('aria-pressed','false'));
+  paint();
+}
+scene.onpointermove=point;
+scene.onpointerdown=e=>{point(e);$('#status').textContent=away?'Outside the margin · No click sent':'Selection accepted';};
+document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('.tabs button').forEach(el=>el.setAttribute('aria-pressed',String(el===b)));
+  x=Number(b.dataset.x);y=.47;away=false;paint();
+});
+$('#margin').oninput=$('#show').onchange=window.onresize=paint;
+$('.tabs button:last-child').click();
+</script>
+</body>
+</html>

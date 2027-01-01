@@ -77,6 +77,21 @@ internal sealed class PcInput(Action<InputEvent> deliver, Action<string>? report
         else if (mouse.Report(Environment.TickCount64, idle:true) is string stats) report?.Invoke(stats);
     }
 
+    // Protocol 5: normalized primary-display coordinates, two unsigned 16-bit axes.
+    internal void Aim(int position)
+    {
+        if (mouse != null) StopMotion(true);
+        deliver(new(-14, position >>> 16, position & 0xffff));
+    }
+
+    internal void Turn(int angles, Func<int,int,bool>? project)
+    {
+        if (mouse != null) StopMotion(true);
+        int x = angles >> 16, y = (short)angles;
+        if (project?.Invoke(x,y) != true)
+            Move(new Vector2(MathF.Round(x/8f),MathF.Round(y/8f)));
+    }
+
     // Protocol 3: -12 carries the finger separation in 1/10000 of the starting span.
     internal void Pinch(int scale)
     {
@@ -229,11 +244,11 @@ internal sealed class WindowsInput(Action<string> notice)
             n.scan = checked((ushort)ev.Code);
             n.keyFlags = 0x0004u | (ev.Value == 0 ? 2u : 0); // KEYEVENTF_UNICODE
         }
-        else if (ev.Kind == -2)
+        else if (ev.Kind is -2 or -14)
         {
             n.x = ev.Code;
             n.y = ev.Value;
-            n.mouseFlags = 1;
+            n.mouseFlags = ev.Kind == -14 ? 0x8001u : 1u; // ABSOLUTE | MOVE, or relative MOVE
         }
         else if (ev.Kind is -3 or -4)
         {

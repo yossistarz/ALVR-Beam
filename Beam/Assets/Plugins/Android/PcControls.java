@@ -51,6 +51,8 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     private volatile long stick;
     private volatile int selectedMic;
     private static final String PRESENCE_PROTOCOL = "alvr-beam-input/4";
+    private static final String AIR_PROTOCOL = "alvr-beam-input/5";
+    private static final String SPATIAL_PROTOCOL = "alvr-beam-input/6";
     private volatile int wearState;
     private final RemotePanel panel;
     final PanelBack back;
@@ -124,7 +126,17 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     public static long readPad() {
         PcControls view = current;
         if (view == null) return 0;
+        long session = view.panel.airSession;
+        if (session < -1) return session;
         return view.panel.desktopMode() ? -1 : view.stick;
+    }
+
+    public static void aim(long session, float x, float y) {
+        PcControls view = current;
+        if (view != null) view.post(() -> {
+            if (view.airSupported() && view.panel.airSession == session)
+                view.panel.aim(x,y);
+        });
     }
 
     public static void volume(int direction) {
@@ -215,6 +227,11 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
         });
     }
 
+    public static boolean canBackground() {
+        PcControls view = current;
+        return view != null && android.provider.Settings.canDrawOverlays(view.activity);
+    }
+
     public static void background(boolean active) {
         PcControls view = current;
         if (view == null) return;
@@ -242,6 +259,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
     boolean eager() { return eager; }
     boolean motionSupported() { return connected() && link.motion; }
     boolean zoomSupported() { return connected() && link.zoom; }
+    boolean airSupported() { return connected() && link.air; }
 
     void setPrediction(int value) {
         if (motionSupported()) send(-11,1);
@@ -481,7 +499,12 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
             if (((pad ? modifierKeys : padKeys) & bit) != 0) return;
             break;
         }
+        if (code == -15 && !link.spatial) {
+            code = -2;
+            value = (Math.round((value >> 16)/8f) << 16) | (Math.round((short)value/8f) & 0xffff);
+        }
         enqueue(MouseBatch.event(code,value));
+        if (code == -15 || code == -14 || code == -2) pulse(true);
         if ((code <= -3 && code >= -7) || code == -12) pulse(false);
     }
 
@@ -632,7 +655,7 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
         volatile String code;
         final boolean first, explicit;
         volatile boolean ready;
-        boolean motion, zoom, presence;
+        boolean motion, zoom, presence, air, spatial;
 
         Link(boolean first, boolean explicit) {
             super("AVTL-PC-input");
@@ -666,10 +689,12 @@ public final class PcControls extends FrameLayout implements InputManager.InputD
                 try (SSLSocket channel = (SSLSocket)tls.getSocketFactory().createSocket(socket, host, 9946, true)) {
                     channel.setSoTimeout(5000);
                     SSLParameters params = channel.getSSLParameters();
-                    params.setApplicationProtocols(new String[]{PRESENCE_PROTOCOL,PadGesture.PROTOCOL,MouseBatch.PROTOCOL});
+                    params.setApplicationProtocols(new String[]{SPATIAL_PROTOCOL,AIR_PROTOCOL,PRESENCE_PROTOCOL,PadGesture.PROTOCOL,MouseBatch.PROTOCOL});
                     channel.setSSLParameters(params);
                     channel.startHandshake();
-                    presence = PRESENCE_PROTOCOL.equals(channel.getApplicationProtocol());
+                    spatial = SPATIAL_PROTOCOL.equals(channel.getApplicationProtocol());
+                    air = spatial || AIR_PROTOCOL.equals(channel.getApplicationProtocol());
+                    presence = air || PRESENCE_PROTOCOL.equals(channel.getApplicationProtocol());
                     zoom = presence || PadGesture.PROTOCOL.equals(channel.getApplicationProtocol());
                     motion = zoom || MouseBatch.PROTOCOL.equals(channel.getApplicationProtocol());
                     byte[] certificate = channel.getSession().getPeerCertificates()[0].getEncoded();

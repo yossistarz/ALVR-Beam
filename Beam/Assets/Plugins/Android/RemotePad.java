@@ -15,6 +15,8 @@ final class RemotePad extends View {
     private final int slop;
     private final BeamStick stick;
     private final PadGesture gesture;
+    private final AirMouse air;
+    private final String zoomHint;
     final PadModifiers modifiers;
     final PadButton left, right;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -22,10 +24,12 @@ final class RemotePad extends View {
     private boolean drag, moved, multiple;
     private final Runnable hold = this::startDrag;
 
-    RemotePad(PcControls pc, int mode, float zoomGain, boolean wheelZoom, Runnable updateModifiers) {
+    RemotePad(PcControls pc, int mode, float zoomGain, boolean wheelZoom, Runnable updateModifiers,
+              boolean airMode, String zoomHint, boolean relativeAir, float airSpeed) {
         super(pc.getContext());
         this.pc = pc;
         this.mode = mode;
+        this.zoomHint = zoomHint;
         scale = getResources().getDisplayMetrics().density;
         slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
         stick = new BeamStick(slop,72*scale);
@@ -33,19 +37,29 @@ final class RemotePad extends View {
         gesture = new PadGesture(pc::send,scale,slop,zoomGain,wheelZoom ? modifiers : null);
         left = new PadButton(value -> modifiers.button(-5,value),pc::postDelayed);
         right = new PadButton(value -> modifiers.button(-6,value),pc::postDelayed);
-        setContentDescription(mode == 0 ? "Slide for right thumbstick. Tap to select. Hold, then slide to use the trigger and stick together." : mode == 1
+        air = airMode ? new AirMouse(pc::send,left,right,scale,slop,relativeAir,airSpeed) : null;
+        setContentDescription(airMode ? "Air mouse gesture pad. Point to aim. Swipe to scroll. Pinch to zoom. Tap to click. Hold for right click. Hold still and aim the Beam to drag." :
+            mode == 0 ? "Slide for right thumbstick. Tap to select. Hold, then slide to use the trigger and stick together." : mode == 1
             ? "Pinch to select" : "Slide to move. Tap to click. Hold still to drag. Slide two fingers horizontally or vertically to scroll. Tap with two fingers to right-click."
                 + (wheelZoom || pc.zoomSupported() ? " Pinch to zoom." : ""));
-        setBackground(RemotePanel.round(0xff23252e, 26, scale));
-        setClipToOutline(true);
+        if (mode == 2) setBackgroundColor(0xff262833);
+        else {
+            setBackground(RemotePanel.round(0xff23252e, 26, scale));
+            setClipToOutline(true);
+        }
     }
 
     @Override protected void onDraw(Canvas c) {
         float w = getWidth()/scale, h = getHeight()/scale;
         c.scale(scale, scale);
-        paint.setColor(0x28ffffff);
-        for (float i = w/2 % 17; i < w; i += 17)
-            for (float j = h/2 % 17; j < h; j += 17) c.drawCircle(i,j,.85f,paint);
+        paint.setColor(0x26ffffff);
+        int pitch = mode == 2 ? 14 : 17;
+        for (float i = w/2 % pitch; i < w; i += pitch)
+            for (float j = h/2 % pitch; j < h; j += pitch) c.drawCircle(i,j,.9f,paint);
+        if (mode == 2) {
+            drawMouse(c,w,h);
+            return;
+        }
         if (mode == 0 && stick.active()) {
             c.translate(startX/scale,startY/scale);
             paint.setColor(0x26ff8353);
@@ -92,7 +106,50 @@ final class RemotePad extends View {
             : "Two fingers: tap for right-click · Slide to scroll",0,baseline+24,paint);
     }
 
+    private void drawMouse(Canvas c, float w, float h) {
+        c.translate(w/2,h/2);
+        paint.setColor(0x37ffffff);
+        paint.setStrokeWidth(1);
+        c.drawLines(new float[]{-w/2,0,-w/2+12,0,w/2-12,0,w/2,0,0,-h/2,0,-h/2+12,0,h/2-12,0,h/2},paint);
+        paint.setTextAlign(Paint.Align.CENTER);
+        paint.setFakeBoldText(true);
+        String status = air == null ? drag ? "Left button held" : "" :
+            !air.tracked ? "Waiting for Beam pointer" : air.status;
+        if (!status.isEmpty()) {
+            paint.setTextSize(19);
+            paint.setColor(0xffff9775);
+            c.drawText(status,0,7,paint);
+            return;
+        }
+        float fit = Math.min(1,Math.min(w/280,h/(air != null ? 166 : 118)));
+        c.scale(fit,fit);
+        c.translate(0,air != null ? -2 : 20);
+        c.save();
+        c.translate(0,-55);
+        c.scale(38f/24,38f/24);
+        RemotePanel.symbol(c,air != null ? RemotePanel.AIR : RemotePanel.MOUSE,0xffff673b);
+        c.restore();
+        paint.setColor(0xfffafafe);
+        paint.setTextSize(21);
+        paint.setLetterSpacing(-.035f);
+        c.drawText(air != null ? "Point to aim" : "Slide to move",0,3,paint);
+        paint.setLetterSpacing(0);
+        paint.setFakeBoldText(false);
+        paint.setTextSize(13);
+        paint.setColor(0xffadb0bb);
+        c.drawText((air != null ? "Swipe to scroll" : "Scroll both ways")+" · "+zoomHint,0,32,paint);
+        if (air != null) {
+            c.drawText("Tap to click · Hold for right click",0,54,paint);
+            c.drawText("Hold still and aim the Beam to drag",0,76,paint);
+        }
+    }
+
     private void startDrag() {
+        if (air != null) {
+            air.hold(SystemClock.uptimeMillis());
+            invalidate();
+            return;
+        }
         if (mode == 0) {
             if (stick.hold()) {
                 pc.action("down");
@@ -105,6 +162,38 @@ final class RemotePad extends View {
         invalidate();
     }
 
+    private final Runnable ready = this::showReady;
+    private final Runnable lost = this::stopAim;
+
+    private void showReady() { air.ready(); invalidate(); }
+
+    void stopAim() {
+        if (air == null) return;
+        removeCallbacks(lost);
+        air.tracked = false;
+        cancel();
+    }
+
+    void pauseAim() {
+        removeCallbacks(lost);
+        cancel();
+    }
+
+    void resumeAim() {
+        if (air != null && air.tracked) postDelayed(lost,400);
+    }
+
+    void aim(float x, float y) {
+        if (air == null) return;
+        if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) { stopAim(); return; }
+        removeCallbacks(lost);
+        postDelayed(lost,400);
+        boolean tracked = air.tracked;
+        String status = air.status;
+        air.aim(x,y,SystemClock.uptimeMillis());
+        if (!tracked || !status.equals(air.status)) invalidate();
+    }
+
     void cancel() {
         finish(false);
         left.cancel();
@@ -113,7 +202,9 @@ final class RemotePad extends View {
     }
 
     private void finish(boolean released) {
+        removeCallbacks(ready);
         removeCallbacks(hold);
+        if (air != null) air.end(released,SystemClock.uptimeMillis());
         gesture.end();
         if (mode == 0) {
             BeamStick.Gesture result = stick.end();
@@ -132,11 +223,55 @@ final class RemotePad extends View {
     }
 
     @Override protected void onDetachedFromWindow() {
+        removeCallbacks(lost);
         cancel();
         super.onDetachedFromWindow();
     }
 
+    private boolean airTouch(MotionEvent e) {
+        if (!air.tracked || !pc.connected()) return true;
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                setPressed(true);
+                multiple = false;
+                modifiers.pad(true);
+                air.down(e.getX(),e.getY());
+                postDelayed(ready,Math.max(0,e.getDownTime()+250-SystemClock.uptimeMillis()));
+                postDelayed(hold,Math.max(0,e.getDownTime()+600-SystemClock.uptimeMillis()));
+                break;
+            case MotionEvent.ACTION_POINTER_DOWN:
+                if (!isPressed()) break;
+                removeCallbacks(hold);
+                removeCallbacks(ready);
+                multiple = true;
+                if (air.secondFinger() && e.getPointerCount() == 2)
+                    gesture.beginPinch(e.getX(0),e.getY(0),e.getX(1),e.getY(1));
+                else gesture.end();
+                break;
+            case MotionEvent.ACTION_MOVE:
+                if (!isPressed()) break;
+                if (!multiple) air.move(e.getX(),e.getY());
+                else if (e.getPointerCount() == 2) {
+                    gesture.move(e.getX(0),e.getY(0),e.getX(1),e.getY(1));
+                    if (gesture.zoomPercent() != 0) air.status = "Zoom "+gesture.zoomPercent()+"%";
+                }
+                break;
+            case MotionEvent.ACTION_POINTER_UP:
+                gesture.end();
+                break;
+            case MotionEvent.ACTION_UP:
+                if (!isPressed()) break;
+                if (!multiple) air.move(e.getX(),e.getY());
+                finish((e.getFlags() & MotionEvent.FLAG_CANCELED) == 0);
+                break;
+            case MotionEvent.ACTION_CANCEL: finish(false); break;
+        }
+        invalidate();
+        return true;
+    }
+
     @Override public boolean onTouchEvent(MotionEvent e) {
+        if (air != null) return airTouch(e);
         if (mode == 1) return true;
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:

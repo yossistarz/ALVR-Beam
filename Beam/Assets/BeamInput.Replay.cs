@@ -12,6 +12,7 @@ namespace Avtl
             sendTrigger = events;
             if (stickEvents != null) sendStick = stickEvents;
             SupportsHands = true;
+            combinedInput = true;
         }
 
         public void ReplayPointer(Quaternion direction, float time, Pose? head = null)

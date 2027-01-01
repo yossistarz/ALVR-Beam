@@ -13,6 +13,8 @@ final class PadGesture {
     private float firstX, firstY, secondX, secondY;
     private boolean zoomAvailable, tapCandidate;
     private int lastZoom;
+    private int zoomPercent;
+    private boolean pinchOnly;
 
     PadGesture(PhoneInput.Sink sink, float density, float slop, float gain, PadModifiers wheelZoom) {
         this.sink = sink;
@@ -24,6 +26,7 @@ final class PadGesture {
 
     void begin(float x1, float y1, float x2, float y2, boolean canZoom) {
         end();
+        pinchOnly = false;
         firstX = x1;
         firstY = y1;
         secondX = x2;
@@ -38,6 +41,13 @@ final class PadGesture {
         mode = Mode.PENDING;
     }
 
+    void beginPinch(float x1, float y1, float x2, float y2) {
+        begin(x1,y1,x2,y2,true);
+        pinchOnly = true;
+    }
+
+    int zoomPercent() { return zoomPercent; }
+
     void move(float x1, float y1, float x2, float y2) {
         if (mode == Mode.IDLE || mode == Mode.LIFTING) return;
         float centerX = (x1+x2)/2, centerY = (y1+y2)/2;
@@ -47,7 +57,8 @@ final class PadGesture {
             double travel = Math.hypot(centerX-startX,centerY-startY);
             if (Math.hypot(x1-firstX,y1-firstY) >= slop || Math.hypot(x2-secondX,y2-secondY) >= slop)
                 tapCandidate = false;
-            if (zoomAvailable && spread >= slop && spread > travel * 1.25) mode = Mode.ZOOM;
+            if (pinchOnly && (!zoomAvailable || spread < slop)) return;
+            if (pinchOnly || zoomAvailable && spread >= slop && spread > travel * 1.25) mode = Mode.ZOOM;
             else if (travel >= slop && (!zoomAvailable || travel >= spread))
                 mode = Math.abs(centerX-startX) > Math.abs(centerY-startY) ? Mode.HORIZONTAL : Mode.VERTICAL;
             else return;
@@ -59,6 +70,7 @@ final class PadGesture {
                 distance = span + Math.copySign(Math.max(0,Math.abs(offset)-slop),offset);
             }
             double ratio = Math.max(.125,Math.min(4,Math.pow(distance/span,gain)));
+            zoomPercent = (int)Math.round(ratio*100);
             if (modifiers == null) {
                 int zoom = (int)Math.round(ratio*10000);
                 if (zoom != lastZoom) {
@@ -111,6 +123,7 @@ final class PadGesture {
     }
 
     void end() {
+        zoomPercent = 0;
         boolean zoom = mode == Mode.ZOOM;
         mode = Mode.IDLE;
         if (zoom) {

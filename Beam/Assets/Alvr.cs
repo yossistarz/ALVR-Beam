@@ -126,6 +126,7 @@ namespace Avtl
         [DllImport(Bridge)] static extern int avtl_poll(out int w, out int h);
         [DllImport(Bridge)] static extern int avtl_acquire(IntPtr target, out StereoFrame frame);
         [DllImport(Bridge)] static extern int avtl_try_acquire(IntPtr target, out StereoFrame frame);
+        [DllImport(Bridge)] static extern int avtl_waiting(int ticket);
 #if AVTL_FORWARD
         [DllImport(Bridge)] static extern int avtl_prepare_forward_depth(int ticket, out int eyeWidth, out int rows);
 #else
@@ -136,7 +137,8 @@ namespace Avtl
         [DllImport(Bridge)] static extern IntPtr avtl_renderer();
         [DllImport(Bridge)] static extern void avtl_stop_decoder();
         [DllImport(Bridge)] static extern void avtl_track(ref DevicePose pose, ref Vector3 velocity, ref Vector3 angular,
-            [In] DevicePose[] leftAim, [In] DevicePose[] rightAim, [In] DevicePose[] left, [In] DevicePose[] right);
+            [In] DevicePose[] leftAim, [In] DevicePose[] rightAim, [In] DevicePose[] left, [In] DevicePose[] right,
+            int trackingFlags);
         [DllImport(Core)] static extern void alvr_send_view_params([In] Eye[] views);
         [DllImport(Core)] static extern void avtl_select_host(uint address);
         [DllImport(Core)] static extern float avtl_head_prediction_seconds();
@@ -165,6 +167,7 @@ namespace Avtl
         Texture2D depth;
         IntPtr depthTarget;
         public bool HasDepth { get; private set; }
+        public bool WaitingCard { get; private set; }
         public Texture2D Depth => HasDepth ? depth : null;
         public Vector4 DepthLimits { get; private set; }
         bool requestedDepth, planeOnly;
@@ -212,12 +215,15 @@ namespace Avtl
             alvr_resume();
         }
 
-        public void Track(Quaternion rotation, Vector3 position, Vector3 velocity, Vector3 angular, BeamInput input)
+        public void Track(Quaternion rotation, Vector3 position, Vector3 velocity, Vector3 angular, BeamInput input,
+            bool sixDof, bool positionTracked)
         {
             var head = new DevicePose(rotation, position);
             velocity = Eye.Mirror(velocity);
             angular = -Eye.Mirror(angular);
-            avtl_track(ref head, ref velocity, ref angular, input.LeftAim, input.RightAim, input.Left, input.Right);
+            int trackingFlags = sixDof ? (positionTracked ? 0x60 : 0x20) : 0x10;
+            avtl_track(ref head, ref velocity, ref angular, input.LeftAim, input.RightAim, input.Left, input.Right,
+                trackingFlags);
         }
 
         public void ToggleMute()
@@ -280,6 +286,7 @@ namespace Avtl
         {
             if (ticket > 0)
             {
+                WaitingCard = avtl_waiting(ticket) != 0;
                 int eyeWidth = 0, rows = 0;
                 FocusMetres = requestedDepth && planeOnly ? avtl_focus_distance(ticket) : 0;
 #if AVTL_FORWARD
@@ -326,6 +333,7 @@ namespace Avtl
             avtl_stop_decoder();
             requestedDepth = false;
             HasDepth = false;
+            WaitingCard = false;
             if (depth != null) UnityEngine.Object.Destroy(depth);
             depth = null;
             depthTarget = IntPtr.Zero;

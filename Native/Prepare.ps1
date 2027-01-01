@@ -15,6 +15,7 @@ if ((git -C $work rev-parse HEAD) -ne $pin) {
     throw 'Unexpected native build checkout under .deps\alvr. Preserve any local changes before replacing it.'
 }
 # The final adapter changes lines introduced by client.patch.
+& "$PSScriptRoot\Unlayer.ps1" $work "$PSScriptRoot\waiting.patch"
 & "$PSScriptRoot\Unlayer.ps1" $work "$PSScriptRoot\link-client.patch"
 foreach ($file in 'client.patch','frames.patch','depth-codec.patch','depth-client.patch','link-client.patch','video-recovery.patch') {
     $patch = "$PSScriptRoot\$file"
@@ -28,3 +29,5 @@ foreach ($file in 'client.patch','frames.patch','depth-codec.patch','depth-clien
 }
 Copy-Item "$PSScriptRoot\beam_depth.rs" "$work\alvr\client_core\src\beam_depth.rs"
 Copy-Item "$PSScriptRoot\video_recovery.rs" "$work\alvr\client_core\src\video_recovery.rs"
+git -C $work apply --ignore-space-change --recount "$PSScriptRoot\waiting.patch"
+Copy-Item "$PSScriptRoot\waiting.rs" "$work\alvr\client_core\src\waiting.rs"

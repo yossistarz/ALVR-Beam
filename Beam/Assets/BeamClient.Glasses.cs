@@ -179,6 +179,15 @@ namespace Avtl
 
         void GlassesAction(string action)
         {
+            if (action == "quickBackground")
+            {
+                if (!live || !phone.CanBackground || GlassesOnly) return;
+                alvr.SetMicrophone(0);
+                input.Release();
+                try { XREALMultiResumeMediator.Singleton?.MoveToBackOnNR(); }
+                catch (AndroidJavaException) { Debug.LogWarning("[AVTL] Background display request unavailable."); }
+                return;
+            }
             if (action == "quickClose") { quickOpen = false; return; }
             if (action == "quickOpen")
             {

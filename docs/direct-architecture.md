@@ -97,6 +97,23 @@ automatically capture an arbitrary unmodified game or window.
   do not consume render signals. One active producer calls `WaitForPose` and
   `ReadFrame` for the latest coherent timestamp, negotiated eye dimensions and
   refresh rate, head and eye poses, frusta and available controller/hand input.
+- `BeamFrame.TrackingMode` is the active glasses mode (3, 6 or 0 for unknown).
+  `PositionTracked` means this sample has measured position, not neck-model
+  translation or the last known point during a tracking interruption. Direct
+  uses `/avtl/head/tracking/v1` in the same ALVR tracking packet: the three
+  position fields carry the flags and two 24-bit words of the sample timestamp
+  (low word first). The Streamer rejects mismatched samples and forwards
+  `0x10` (3DoF), `0x20` (6DoF without position) or `0x60` (measured 6DoF) in
+  the existing frame mask. Older clients without this record report unknown.
+  This works without pairing PC input and does not change the camera pose.
+- Optional Air mouse calibration: the active Direct producer calls
+  `ReadAirTurn(focused)` on the main thread. Protocol 6 of the **paired TLS
+  input connection** sends signed X/Y turns (right/down, 1/96 degree) as
+  record `-15`. The local header stores the producer's session generation at
+  byte 2240, heartbeat at 2248 and packed cumulative turn counts at 2256.
+  A focused producer consumes each change once and projects it onto the
+  current surface. An absent or expired (200 ms) lease falls back to relative
+  mouse motion. Buttons, keys, zoom and ordinary desktop input are unchanged.
 - Render left then right side by side. Submit both eyes with the **original
   pose timestamp**. Respect session generation, texture ownership and GPU
   fences. Same-adapter D3D11/NVENC can share a texture; other paths use
@@ -111,6 +128,30 @@ bindings, registration, capabilities and PC-controlled application selection.
 Possible sources include Unreal, desktop capture, stereo media players, and
 third-party applications. Multiple registered producers need explicit ownership
 and handoff; they must not all write to the same frame slot.
+
+### TODO: Direct application control profiles
+
+[Try the offline Windows AR Space profile](../mock/remote.html#direct).
+This is a design preview, not a new capability of the shipped protocol.
+The Direct producer describes actions, not views or executable code. Beam
+renders one supported base (Beam, Hands, Trackpad, Air mouse or Keyboard)
+with a bounded shortcut strip, built-in icons, short labels and optional
+gesture bindings. The app cannot replace navigation, audio, pairing, exit,
+recenter or the base gesture set. Keep an obvious standard-layout fallback.
+
+For a first version, support up to three actions: momentary press/release
+or lockable modifiers. Tap to arm for one gesture, tap again to clear, swipe
+down to lock across gestures, tap to unlock. Preserve shared modifiers until
+the last owner releases them. Recognize a two-finger tap only on lift, never
+after a pinch. Three-finger tap and directional swipe are distinct gestures.
+Once zoom or drag starts, another contact must not trigger a shortcut.
+
+Negotiate a version and supported slots. Validate the complete profile before
+activation; reject duplicates, conflicting/reserved gestures, invalid chords,
+oversize labels or unknown actions. Only the active Direct producer can
+offer a profile. Send action IDs back over the authenticated control channel;
+PC input still requires separate approval. Release all held actions on focus
+loss, disconnect, producer change or profile replacement. No SteamVR changes.
 
 ### SteamVR and OpenXR
 
