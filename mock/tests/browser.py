@@ -120,6 +120,31 @@ class Preview(unittest.TestCase):
             self.page.evaluate("navigateBack()")
             self.assertEqual(self.page.evaluate("commands.at(-1)"),{"action":"session","id":"request","value":key})
 
+    def test_glasses_free_performance_preview(self):
+        self.page.clock.install()
+        self.page.set_viewport_size({"width":360,"height":800})
+        self.page.goto((Path(__file__).resolve().parents[1] / "start.html").as_uri()+"#performance")
+        expect(self.page.locator("#headset")).to_have_text("No glasses connected")
+        self.press(self.page, "Run test")
+        self.page.clock.run_for(1000)
+        self.press(self.page, "Cancel test")
+        self.page.clock.run_for(6000)
+        expect(self.page.locator("#test-status")).to_have_count(0)
+        for condition,problem,button in [("wifi","Wi-Fi limited","Retest at 20 Mbps"),
+                                         ("decode","Decoder limited","Retest at 60 fps")]:
+            self.page.select_option("#test-condition", condition)
+            self.press(self.page, "Run test")
+            self.page.clock.run_for(6200)
+            expect(self.page.locator("#test-status")).to_have_text(problem)
+            self.assertTrue(self.page.evaluate("document.body.scrollWidth <= innerWidth"))
+            self.press(self.page, button)
+            self.page.clock.run_for(6200)
+            expect(self.page.locator("#test-status")).to_have_text("Smooth at this setting")
+            self.press(self.page, "Change settings")
+        self.press(self.page, "Computers")
+        self.press(self.page, "Test streaming")
+        expect(self.page.locator("#test-condition")).to_have_value("good")
+
     def test_computers_refresh_in_place(self):
         self.page.clock.install()
         self.page.goto((Path(__file__).resolve().parents[1] / "start.html").as_uri())

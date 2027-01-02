@@ -1,5 +1,8 @@
 const $ = selector => document.querySelector(selector);
 const icons = {
+  phone: 'M8 2h8q2 0 2 2v16q0 2-2 2H8q-2 0-2-2V4q0-2 2-2zM11 18h2',
+  pulse: 'M2 12h5l3-8 4 16 3-8h5',
+  back: 'M20 12H4m7-7-7 7 7 7',
   glasses: 'M2 9l3-4m17 4-3-4M2 10q4-2 10 0 6-2 10 0l-1 6q-1 2-6 1l-2-4h-2l-2 4q-5 1-6-1z',
   refresh: 'M20 10a8 8 0 1 0-1 7M20 4v6h-6',
   plus: 'M12 5v14M5 12h14',
@@ -17,7 +20,7 @@ const devices = [
   { name:'Travel laptop', laptop:true, paired:true, online:false },
   { name:'Office laptop', laptop:true, online:true }
 ];
-let selected = devices[0], phase = 'home';
+let selected = devices[0], phase = location.hash === '#performance' ? 'performance' : 'home';
 const mode = () => selected.vr ? 'SteamVR' : 'Direct';
 const needsPair = () => !selected.vr && !selected.paired;
 
@@ -28,7 +31,8 @@ function row(pc) {
       <span class="tile">${icon(pc.laptop ? 'laptop' : 'pc')}</span>
       <span class="name"><strong>${pc.name}</strong><small class="online">${connectionLocation(pc)}</small></span>
       <i>${icon('next')}</i>
-    </button>${open ? connectionControls(pc) : ''}</div>`;
+    </button>${open ? connectionControls(pc) : ''}
+    ${open && pc.paired ? `<button class="test-stream" data-action="performance">${icon('pulse')}Test streaming</button>` : ''}</div>`;
 }
 
 const syncRefresh = computerRefresh(() => phase === 'home' && !$('#sheet').open, rescan => {
@@ -41,12 +45,15 @@ const syncRefresh = computerRefresh(() => phase === 'home' && !$('#sheet').open,
 });
 
 function draw() {
+  const testing = phase === 'performance';
+  $('#performance').hidden = !testing;
+  $('#home').hidden = phase !== 'home';
+  $('#flow').hidden = phase === 'home' || testing;
+  syncRefresh();
+  if (testing) return showPerformance(selected, () => { phase='home'; draw(); });
   const online = availableComputers(devices.filter(pc => pc.online));
   $('#list').innerHTML = `<div class="group"><span>Available PCs · <span id="online-count">${online.length}</span></span><span id="scan-status"></span></div>
     <div id="online-pcs">${online.map(row).join('')}</div>`;
-  $('#home').hidden = phase !== 'home';
-  $('#flow').hidden = phase === 'home';
-  syncRefresh();
   const steps = {
     home: [null, '', '', 'Try Gaming PC to resume SteamVR, or Office laptop to preview first-time setup.'],
     network: ['Pair for Direct', 'Compare this code on both screens. Pairing saves the encrypted link, not keyboard or mouse access.', 'Codes match', 'Confirm the network pairing on this PC too.', 'A74B  3F21  86D0'],
@@ -99,6 +106,9 @@ document.addEventListener('click', event => {
     selected.vr = choice === 'vr';
     draw();
     $(`[data-mode=${choice}]`).focus({preventScroll:true});
+  } else if (command === 'performance') {
+    phase='performance';
+    draw();
   } else if (command === 'details') {
     const {route, explanation} = connectionOptions(selected);
     sheet('Connection details', `<p>${route}</p>

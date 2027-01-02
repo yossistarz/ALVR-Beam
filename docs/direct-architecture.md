@@ -68,8 +68,9 @@ ending a stream, and disconnecting from the PC are separate actions.
    and gives an existing producer time to resume.
 5. **Remember choice** is per PC and saved after the first decoded frame.
    **End stream** returns to the menu while its connection remains available.
-   **Disconnect PC** closes the menu and returns to discovery. Never take over
-   another headset's stream or terminate SteamVR to make room for Direct.
+   **Disconnect PC** closes the menu and returns to discovery. The current
+   client must wait for another headset's stream to end. Never terminate
+   SteamVR to make room for Direct.
 
 V0.15.0 uses a separate menu TLS protocol on TCP 9946. An existing
 input pairing can authenticate it; otherwise both sides approve a one-session
@@ -84,6 +85,40 @@ See [connection instructions](../README.md#connect) and
 [`PcMenuServer.cs`](../Streamer/PcMenuServer.cs),
 [`BeamClient.Menu.cs`](../Beam/Assets/BeamClient.Menu.cs) and
 [`PcMenu.java`](../Beam/Assets/Plugins/Android/PcMenu.java).
+
+### TODO: Switch an active stream to another phone or Beam
+
+When an authenticated device selects a PC already streaming to another
+device, show **PC in use** with **Wait** and **Disconnect other device and
+connect here**. Require explicit confirmation from an authorized replacement
+device. Normal connection attempts and automatic retries must never evict
+the current device.
+
+The PC should verify that the confirmed session is still current, release
+held inputs, stop the old device's audio, video and input, and notify it
+that the stream moved. Prevent automatic reconnection from taking it back.
+Connect the replacement without waiting for the old user to exit. Keep
+the running application open and enforce the replacement's own trust and
+input permissions. Test cancellation, simultaneous requests, an unreachable
+old device and a failed replacement connection.
+
+### TODO: Test streaming without glasses
+
+Offer **Test streaming** on a paired computer before connecting glasses.
+See the [interactive Android / Beam preview](../mock/start.html#performance).
+Its numbers and test conditions are simulated; it never connects to a PC.
+
+The real test should work with no XR session or glasses attached. Send a
+repeatable synthetic moving scene through the PC encoder, the selected
+network route and the phone's hardware decoder at the chosen rate and
+resolution. Do not capture the desktop, grant input, start SteamVR or
+interrupt an active stream. Support cancel, timeout, disconnect and retry.
+
+Show delivered frames, dropped frames, bitrate over time and separate
+encode, network and decode timings. Suggest one change and offer a retest
+without overwriting normal stream settings. Distinguish network round-trip
+time from video latency. This cannot measure glasses display latency,
+head tracking, reprojection or optical quality.
 
 ## Producer SDK: the PC application boundary
 

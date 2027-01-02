@@ -1,0 +1,46 @@
+.test-stream { width:100%; border-top:1px solid var(--edge); color:#ffd0bb; font-size:14px }
+#performance { padding:0 1px; font-variant-numeric:tabular-nums }
+#performance h1 { font-size:28px }
+#test-back { color:var(--muted); font-weight:500; font-size:14px; margin:-12px 0 3px }
+.test-pc,.test-heading,.test-key,.test-path,.demo-mode { display:flex; align-items:center; gap:9px }
+.test-pc { margin:14px 0; font-size:14px }
+.test-pc strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.test-pc small { margin-left:auto; flex:none }
+.test-pc svg { color:var(--mint) }
+.test-card { padding:17px; border-radius:19px; background:linear-gradient(135deg,#253436,#202129 74%); border:1px solid #344344 }
+.test-path { color:var(--mint); margin:1px 0 17px }
+.test-path span { height:1px; background:#527c70; width:31px }
+.test-path svg { width:24px; height:24px }
+.test-card h3 { font-size:19px; letter-spacing:-.025em }
+.test-card p,#test-advice { font-size:14px; line-height:1.45; color:#c4c7d3; margin:9px 0 14px }
+.test-format { font-size:12px; color:var(--mint); font-weight:600 }
+#performance fieldset { border:0; padding:0; margin:18px 0 0; min-width:0 }
+#performance legend,.demo-mode { color:#c4c7d3; font-size:13px; font-weight:600 }
+#performance legend { padding:0 0 7px }
+.test-options { display:flex; gap:6px }
+.test-options button { flex:1; background:#272932; border:1px solid transparent; border-radius:12px }
+.test-options button[aria-pressed=true] { color:#ffae90; background:#3b2926; border-color:var(--orange) }
+.demo-mode { margin:17px 0; justify-content:space-between; flex-wrap:wrap; gap:5px }
+.demo-mode select { font:inherit; border-radius:10px; padding:9px 6px; color:white; background:#242630; border:1px solid #444653; min-height:42px }
+.test-note { margin:10px auto 5px; color:var(--muted); font-size:12px; text-align:center }
+.readings { color:var(--mint) }
+.readings.limited { background:linear-gradient(135deg,#3c2a24,#202129); border-color:#634436; color:#ff986e }
+.test-heading,.test-key { justify-content:space-between; font-size:13px }
+#test-status { font-weight:650 }
+#test-time,.test-key { color:#bfc3cf; font-size:12px }
+.test-fps { color:#bdc4ce; font-size:16px; margin-top:9px }
+.test-fps strong { font-size:46px; color:white; letter-spacing:-.05em; line-height:1.1 }
+.test-chart { width:100%; height:78px; margin:7px 0 }
+#performance dl { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin:11px 0 }
+#performance dl div { padding:11px 13px; background:#23252e; border-radius:13px }
+#performance dt { font-size:12px; color:#c0c3cf }
+#performance dd { font-size:21px; margin:1px 0 0; font-weight:600; letter-spacing:-.025em }
+#test-advice { min-height:3em; margin:14px 1px }
+@media(max-height:770px) {
+  .test-card { padding:13px }
+  .test-path { margin-bottom:10px }
+  .test-chart { height:58px }
+  #performance fieldset { margin-top:12px }
+  #performance dl div { padding:8px 11px }
+  .demo-mode,.test-pc { margin:10px 0 }
+}
