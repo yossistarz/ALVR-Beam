@@ -86,6 +86,17 @@ See [connection instructions](../README.md#connect) and
 [`BeamClient.Menu.cs`](../Beam/Assets/BeamClient.Menu.cs) and
 [`PcMenu.java`](../Beam/Assets/Plugins/Android/PcMenu.java).
 
+**Next priorities (2027-01-02):** Investigate and fix keyboard performance
+first, then implement takeover from another connected phone or Beam.
+
+### TODO: Investigate keyboard slowdown during longer typing sessions
+
+Typing becomes progressively slower as more text is entered. Sometimes the
+keyboard only reflects pending changes after pressing **Done**. Reproduce
+with synthetic text on the phone and Beam, comparing short and long sessions.
+Check IME composition and UI updates separately from delivery to the PC;
+measure latency and queue lengths without recording typed text.
+
 ### TODO: Switch an active stream to another phone or Beam
 
 When an authenticated device selects a PC already streaming to another
